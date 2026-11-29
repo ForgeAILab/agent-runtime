@@ -29,7 +29,7 @@ use agent_runtime_context::compaction::{
 };
 use agent_runtime_context::fragment::{
     CacheClass, ContextFragment, ContextLane, ContextPosition, ConversationGroupId,
-    FragmentContent, FragmentKind, FragmentSource, Sensitivity, ToolExchange,
+    FragmentContent, FragmentId, FragmentKind, FragmentSource, Sensitivity, ToolExchange,
 };
 use agent_runtime_context::plan::{ContextPlan, PlanInputs};
 use agent_runtime_context::planner::{Compactor, ContextPlanner};
@@ -124,16 +124,19 @@ impl RunRevisions {
 /// The sizer's measured error against provider-reported input.
 ///
 /// The scale is the ratio of reported input to the raw estimate of the last
-/// observed request. It applies only to fragments that were in that request:
-/// they are almost all of the next request, so the ratio fits them, while new
-/// content keeps the raw estimate instead of inheriting a ratio measured on a
-/// different mix of history, tool results, and reasoning.
+/// observed request. It applies only to fragments that were in that request,
+/// up to the raw size each had then: they are almost all of the next request,
+/// so the ratio fits them, while new content and growth keep the raw estimate
+/// instead of inheriting a ratio measured on a different mix of history, tool
+/// results, and reasoning. Fragments are matched by id, so an edit that
+/// shrinks one (compaction stripping a reasoning summary, say) always lowers
+/// its estimate.
 #[derive(Debug, Default)]
 struct InputCalibration {
     /// Parts per million applied to observed fragments; zero when uncalibrated.
     scale_ppm: u32,
-    /// Content hashes of the fragments the scale was measured on.
-    observed: std::sync::Arc<BTreeSet<Fingerprint>>,
+    /// Raw size of each fragment in the request the scale was measured on.
+    observed: std::sync::Arc<BTreeMap<FragmentId, u32>>,
     /// The committed request whose provider usage has not been observed yet.
     awaiting: Option<CalibrationSample>,
 }
@@ -141,7 +144,7 @@ struct InputCalibration {
 #[derive(Debug, Clone)]
 struct CalibrationSample {
     raw_tokens: u64,
-    fragments: std::sync::Arc<BTreeSet<Fingerprint>>,
+    fragments: std::sync::Arc<BTreeMap<FragmentId, u32>>,
 }
 
 /// State produced by one plan that takes effect only if that plan crosses the
@@ -160,7 +163,7 @@ struct StagedPlanState {
 struct CalibratedSizer<'a> {
     inner: &'a dyn RequestSizer,
     scale_ppm: u32,
-    observed: &'a BTreeSet<Fingerprint>,
+    observed: &'a BTreeMap<FragmentId, u32>,
 }
 
 impl CalibratedSizer<'_> {
@@ -173,10 +176,14 @@ impl CalibratedSizer<'_> {
 impl RequestSizer for CalibratedSizer<'_> {
     fn size_fragment(&self, fragment: &ContextFragment) -> u32 {
         let tokens = self.inner.size_fragment(fragment);
-        if self.scale_ppm == 0 || !self.observed.contains(&fragment.content_hash()) {
+        let Some(&observed) = self.observed.get(&fragment.id) else {
+            return tokens;
+        };
+        if self.scale_ppm == 0 {
             return tokens;
         }
-        self.scale(tokens)
+        let measured = tokens.min(observed);
+        self.scale(measured).saturating_add(tokens - measured)
     }
 
     fn size_message(&self, message: &Message) -> u32 {
@@ -786,15 +793,14 @@ impl RunPlanner {
         let compacted = compactor.and_then(CapturingCompactor::into_output);
         let sent: &[ContextFragment] = compacted.as_deref().unwrap_or(&planned_base);
         let memo = CompactionMemo::record(original.as_deref().unwrap_or(&planned_base), sent);
-        let raw_tokens = sent
+        let fragments_sent: BTreeMap<FragmentId, u32> = sent
             .iter()
-            .map(|fragment| u64::from(self.sizer.size_fragment(fragment)))
-            .sum();
-        let fragments_sent = plan
-            .segments()
-            .iter()
-            .map(|segment| segment.content_hash.clone())
+            .map(|fragment| (fragment.id.clone(), self.sizer.size_fragment(fragment)))
             .collect();
+        let raw_tokens = fragments_sent
+            .values()
+            .map(|&tokens| u64::from(tokens))
+            .sum();
         *self.staged.lock().expect("staged plan lock poisoned") = Some(StagedPlanState {
             plan: plan.fingerprint(),
             memo: std::sync::Arc::new(memo),
@@ -1404,6 +1410,53 @@ mod tests {
         );
     }
 
+    /// Requirement "Compaction decisions replay across requests".
+    #[test]
+    fn a_replayed_set_still_over_budget_compacts_on_top() {
+        let planner = compacting_planner();
+        let history = tool_loop(10);
+        let first = plan_loop(&planner, &history);
+        let replayed = first.plan.compaction_outcome().bounded.clone();
+        assert!(!replayed.is_empty());
+        planner.commit_provider_plan(&first.plan);
+
+        // Large new exchanges push the replayed set back over the budget.
+        let mut grown = history.clone();
+        for step in 10..14 {
+            let call_id = ToolCallId::new(format!("call-{step}"));
+            grown.push(Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                id: call_id.clone(),
+                name: "read".into(),
+                arguments: serde_json::json!({"step": step}),
+            })]));
+            grown.push(Message::tool_result(ToolResultBlock {
+                call_id,
+                name: "read".into(),
+                content: vec![ContentPart::text("n".repeat(3_000))],
+                is_error: false,
+            }));
+        }
+        let second = plan_loop(&planner, &grown);
+        let fresh = second.plan.compaction_outcome();
+        assert!(!fresh.is_noop(), "the replayed set no longer fits");
+        // The outcome reports only the fresh compaction, and every fragment the
+        // first compaction bounded is sent exactly as before.
+        for id in &replayed {
+            assert!(
+                !fresh.bounded.contains(id),
+                "{id:?} was replayed, not re-bounded"
+            );
+            let hash = |plan: &ContextPlan| {
+                plan.segments()
+                    .iter()
+                    .find(|segment| &segment.fragment == id)
+                    .map(|segment| segment.content_hash.clone())
+            };
+            assert_eq!(hash(&second.plan), hash(&first.plan), "{id:?} changed");
+            assert!(hash(&second.plan).is_some(), "{id:?} was evicted");
+        }
+    }
+
     #[test]
     fn an_uncommitted_plan_does_not_seed_replay() {
         let planner = compacting_planner();
@@ -1467,6 +1520,113 @@ mod tests {
         );
     }
 
+    /// A signed-reasoning tool loop, as the ChatGPT adapter records it.
+    fn signed_loop(steps: usize) -> Vec<Message> {
+        let mut history = vec![Message::user("implement the feature")];
+        for step in 0..steps {
+            let call_id = ToolCallId::new(format!("call-{step}"));
+            history.push(Message::assistant(vec![
+                // The ChatGPT adapter records an unsigned summary beside the
+                // encrypted reasoning. Compaction strips the summary first.
+                ContentPart::Reasoning {
+                    text: format!("**Reading step {step}**"),
+                    redacted: false,
+                    signature: None,
+                    producer: None,
+                },
+                ContentPart::Reasoning {
+                    text: String::new(),
+                    redacted: true,
+                    signature: Some("e".repeat(3_000)),
+                    producer: None,
+                },
+                ContentPart::ToolCall(ToolCall {
+                    id: call_id.clone(),
+                    name: "read".into(),
+                    arguments: serde_json::json!({"step": step}),
+                }),
+            ]));
+            history.push(Message::tool_result(ToolResultBlock {
+                call_id,
+                name: "read".into(),
+                content: vec![ContentPart::text("o".repeat(2_400))],
+                is_error: false,
+            }));
+        }
+        history
+    }
+
+    /// Requirements "Provider-calibrated input estimates" and "Compaction
+    /// decisions replay across requests", together.
+    #[test]
+    fn calibrated_compaction_cuts_only_what_growth_needs() {
+        let planner = RunPlanner::new(
+            profile(400_000),
+            "fake",
+            Arc::new(CharRatioSizer::default()),
+            ContextPolicy::new(RegistryRevision::new("ctx-1"), 200, 0),
+            Some(StructuralCompactor::new(CompactionPolicy::new(
+                RegistryRevision::new("compact-calibrated-1"),
+                300_000,
+                250_000,
+            ))),
+            ProviderCacheCapability::none(RegistryRevision::new("cache-1"), "fake"),
+            RunRevisions::empty(),
+        )
+        .with_input_cap(20_000);
+        let raw_planner = RunPlanner::new(
+            profile(400_000),
+            "fake",
+            Arc::new(CharRatioSizer::default()),
+            ContextPolicy::new(RegistryRevision::new("ctx-1"), 200, 0),
+            None,
+            ProviderCacheCapability::none(RegistryRevision::new("cache-1"), "fake"),
+            RunRevisions::empty(),
+        );
+        let mut steps = 4;
+        let mut last = plan_loop(&planner, &signed_loop(steps));
+        // Calibrate on every request as the driver does: the provider
+        // reports 60% of the raw estimate.
+        loop {
+            planner.commit_provider_plan(&last.plan);
+            let raw = u64::from(
+                plan_loop(&raw_planner, &signed_loop(steps))
+                    .plan
+                    .input_tokens(),
+            );
+            planner.observe_provider_input(raw * 6 / 10);
+            steps += 1;
+            let next = plan_loop(&planner, &signed_loop(steps));
+            if !next.plan.compaction_outcome().is_noop() {
+                let outcome = next.plan.compaction_outcome();
+                assert!(
+                    outcome.evicted.is_empty(),
+                    "bounding tool results suffices; evicted {:?}",
+                    outcome.evicted
+                );
+                // History entries alternate assistant (odd) and tool result
+                // (even). Stripping reasoning summaries shrinks every assistant
+                // message a little; that must not raise their estimates and
+                // force many more tool results to be bounded than one step of
+                // growth needs.
+                let bounded_results = outcome
+                    .bounded
+                    .iter()
+                    .filter_map(|id| id.as_str().strip_prefix("history:"))
+                    .filter_map(|index| index.parse::<usize>().ok())
+                    .filter(|index| index % 2 == 0)
+                    .count();
+                assert!(
+                    bounded_results <= 3,
+                    "one step of growth bounded {bounded_results} tool results"
+                );
+                break;
+            }
+            assert!(steps < 200, "the loop never crossed the budget");
+            last = next;
+        }
+    }
+
     fn calibration_planner() -> RunPlanner {
         planner(200_000)
     }
@@ -1489,11 +1649,11 @@ mod tests {
             .plan_turn(Some(&system), &next, &[])
             .unwrap();
 
-        let observed: BTreeSet<Fingerprint> = first
+        let observed: BTreeSet<String> = first
             .plan
             .segments()
             .iter()
-            .map(|segment| segment.content_hash.clone())
+            .map(|segment| segment.fragment.as_str().to_owned())
             .collect();
         let scale = (raw_first / 2) * CALIBRATION_MARGIN_PPM / raw_first;
         let expected: u32 = uncalibrated
@@ -1501,7 +1661,7 @@ mod tests {
             .segments()
             .iter()
             .map(|segment| {
-                if observed.contains(&segment.content_hash) {
+                if observed.contains(segment.fragment.as_str()) {
                     (u64::from(segment.tokens) * scale).div_ceil(1_000_000) as u32
                 } else {
                     segment.tokens
@@ -1513,7 +1673,7 @@ mod tests {
                 .plan
                 .segments()
                 .iter()
-                .any(|segment| !observed.contains(&segment.content_hash)),
+                .any(|segment| !observed.contains(segment.fragment.as_str())),
             "the new assistant message was not observed"
         );
         assert_eq!(
