@@ -17,4 +17,4 @@
 ## 4. Verification
 - [x] 4.1 `cargo test` for `agent-runtime-context` and `agent-runtime`; clippy.
 - [x] 4.2 Smith build against the local runtime; Smith runtime tests.
-- [ ] 4.3 Rerun Smith on prog-bench with `luna-max` and compare cache hit and cost with the 2026-11-29 baseline.
+- [x] 4.3 Short luna canaries instead of a full prog-bench rerun (owner's call): span-selector 76.5% -> 92.7% cache hit, 0/2 misses after `write_todos`; file-suffix under a 64K cap 59 -> 1 compactions, 55 -> 5 full misses, 56.5% -> 88.8% hit.
