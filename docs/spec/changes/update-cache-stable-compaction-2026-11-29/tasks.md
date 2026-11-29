@@ -3,6 +3,7 @@
 ## 1. Todo plan placement
 - [x] 1.1 Contribute `harness:todo-plan` as `Continuation` in `ContextLane::TailContext`.
 - [x] 1.2 Test that a revision leaves the history prefix of the rendered request unchanged.
+- [ ] 1.3 Replace the tail plan with the append-only form (prototype on branch `prototype-append-only-todo`, 9b445b0) once the owner approves it, plus a fallback keyed on what is actually sent. On ChatGPT the tail plan made 23 of 55 requests lag; the prototype made none.
 
 ## 2. Provider-calibrated estimates
 - [x] 2.1 Add a bounded calibration scale to `RunPlanner` and a sizer wrapper that scales observed fragments during planning. Correction budgets keep the raw sizer.
@@ -17,4 +18,4 @@
 ## 4. Verification
 - [x] 4.1 `cargo test` for `agent-runtime-context` and `agent-runtime`; clippy.
 - [x] 4.2 Smith build against the local runtime; Smith runtime tests.
-- [x] 4.3 Short luna canaries instead of a full prog-bench rerun (owner's call): span-selector 76.5% -> 92.7% cache hit, 0/2 misses after `write_todos`; file-suffix under a 64K cap 59 -> 1 compactions, 55 -> 5 full misses, 56.5% -> 88.8% hit.
+- [x] 4.3 Short luna canaries instead of a full prog-bench rerun (owner's call). Results in `/Volumes/Data/smith-harbor/reports/prog-bench-2026-11-29/canaries-cache-fix.md`: under a 64K cap, compactions 59 -> 1 with no history evicted (after the id-keying fix); the tail plan regressed partial reuse; the append-only prototype reached a 95.1% hit rate with 104K uncached, against 977K for the base binary.
