@@ -680,6 +680,8 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
         .any(|fragment| matches!(fragment.content, FragmentContent::Tool(_)));
     let mut stable_system_block_count = usize::from(!stable_instruction_parts.is_empty());
     let mut stable_message_count = 0usize;
+    let mut ephemeral_message_count = 0usize;
+    let mut ephemeral_message_open = true;
     let mut changing_system_block = !changing_instruction_parts.is_empty();
 
     for (index, fragment) in fragments.iter().enumerate() {
@@ -687,6 +689,11 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
             continue;
         }
         let stable = index < stable_prefix_len;
+        let cacheable_conversation = matches!(
+            fragment.cache_class,
+            crate::fragment::CacheClass::Stable | crate::fragment::CacheClass::Ephemeral
+        ) && fragment.position.lane
+            == crate::fragment::ContextLane::Conversation;
         match &fragment.content {
             FragmentContent::Message(message) => {
                 if stable {
@@ -696,9 +703,18 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
                         }
                     } else {
                         stable_message_count += 1;
+                        if ephemeral_message_open {
+                            ephemeral_message_count += 1;
+                        }
                     }
                 } else if message.role == Role::System && !message.joined_text().trim().is_empty() {
                     changing_system_block = true;
+                } else if message.role != Role::System {
+                    if ephemeral_message_open && cacheable_conversation {
+                        ephemeral_message_count += 1;
+                    } else {
+                        ephemeral_message_open = false;
+                    }
                 }
                 messages.push(message.clone());
             }
@@ -709,9 +725,18 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
                         stable_system_block_count += 1;
                     } else {
                         stable_message_count += 1;
+                        if ephemeral_message_open {
+                            ephemeral_message_count += 1;
+                        }
                     }
                 } else if role == Role::System && !text.trim().is_empty() {
                     changing_system_block = true;
+                } else if role != Role::System {
+                    if ephemeral_message_open && cacheable_conversation && !text.trim().is_empty() {
+                        ephemeral_message_count += 1;
+                    } else {
+                        ephemeral_message_open = false;
+                    }
                 }
                 messages.push(Message::text(role, text.clone()));
             }
@@ -730,13 +755,30 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
         stable_tool_count = 0;
         stable_system_block_count = 0;
         stable_message_count = 0;
+        ephemeral_message_count = 0;
     }
+
+    // Emit a rolling ephemeral conversation breakpoint once an active turn has
+    // grown beyond a single trailing input (for example, after its first tool
+    // exchange). Unlike the stable prefix boundary above, this rolling marker
+    // is opportunistic and excluded from CacheIdentity, so an ephemeral
+    // non-stable system block (such as todos, project context, or a budget
+    // notice) does not suppress caching the active conversation loop.
+    let rolling_ephemeral = if boundary_is_exact
+        && !changing_tool
+        && ephemeral_message_count.saturating_sub(stable_message_count) >= 2
+    {
+        count_as_u32(ephemeral_message_count)
+    } else {
+        0
+    };
 
     let boundary = ProviderCacheBoundary::new(
         count_as_u32(stable_tool_count),
         count_as_u32(stable_system_block_count),
         count_as_u32(stable_message_count),
-    );
+    )
+    .with_ephemeral_message_count(rolling_ephemeral);
     (messages, boundary)
 }
 
@@ -1344,6 +1386,66 @@ mod tests {
         assert_eq!(
             plan.cache_boundary(),
             Some(ProviderCacheBoundary::new(0, 0, 1))
+        );
+    }
+
+    #[test]
+    fn active_tool_loop_emits_rolling_ephemeral_boundary_ahead_of_tail_context() {
+        let sizer = CharRatioSizer::default();
+        let p = profile(128_000, 120_000, 4096);
+        let planner = ContextPlanner::new(&p, &sizer, policy(100, 0));
+        let sys = text_fragment("sys", FragmentKind::SystemInstruction, "stable policy");
+        let input = text_fragment("history:0", FragmentKind::UserInput, "fix bug")
+            .with_position(ContextPosition::new(ContextLane::Conversation, 0))
+            .with_cache_class(CacheClass::Ephemeral);
+        let assistant = ContextFragment::new(
+            "history:1",
+            FragmentKind::History,
+            FragmentSource::History,
+            RegistryRevision::new("1"),
+            FragmentContent::Message(Message::text(
+                agent_runtime_core::content::Role::Assistant,
+                "checking",
+            )),
+        )
+        .with_position(ContextPosition::new(ContextLane::Conversation, 1))
+        .with_cache_class(CacheClass::Ephemeral);
+        let tool_out = ContextFragment::new(
+            "history:2",
+            FragmentKind::ToolResult,
+            FragmentSource::History,
+            RegistryRevision::new("2"),
+            FragmentContent::Message(Message::user("tool output")),
+        )
+        .with_position(ContextPosition::new(ContextLane::Conversation, 2))
+        .with_cache_class(CacheClass::Ephemeral);
+        let budget_notice = text_fragment("budget", FragmentKind::Continuation, "low budget")
+            .with_position(ContextPosition::new(ContextLane::TailContext, 0))
+            .with_cache_class(CacheClass::Ephemeral);
+        let tail_message = ContextFragment::new(
+            "tail:user",
+            FragmentKind::Continuation,
+            FragmentSource::Host,
+            RegistryRevision::new("1"),
+            FragmentContent::Message(Message::user("tail reminder")),
+        )
+        .with_position(ContextPosition::new(ContextLane::TailContext, 1))
+        .with_cache_class(CacheClass::Ephemeral);
+
+        let plan = planner
+            .plan(vec![
+                sys,
+                input,
+                assistant,
+                tool_out,
+                budget_notice,
+                tail_message,
+            ])
+            .unwrap();
+
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::new(0, 1, 0).with_ephemeral_message_count(3))
         );
     }
 

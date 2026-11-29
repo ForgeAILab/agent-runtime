@@ -537,6 +537,7 @@ pub(super) fn model_request() -> ProviderRequest {
         stable_tool_count: 1,
         stable_system_block_count: 1,
         stable_message_count: 2,
+        ephemeral_message_count: 0,
     });
     request
 }

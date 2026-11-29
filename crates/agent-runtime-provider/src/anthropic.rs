@@ -352,6 +352,11 @@ impl<T: HttpTransport> AnthropicProvider<T> {
         validate_images(&request.messages)?;
         let mut system_parts: Vec<String> = Vec::new();
         let mut messages = Vec::new();
+        let ephemeral_canonical_limit = request
+            .cache_boundary
+            .map_or(0, |boundary| boundary.ephemeral_message_count as usize);
+        let mut canonical_non_system_seen = 0usize;
+        let mut rolling_wire_end = 0usize;
         for msg in &request.messages {
             if msg.role == Role::System {
                 let text = msg.joined_text();
@@ -360,8 +365,13 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 }
                 continue;
             }
+            let within_ephemeral = canonical_non_system_seen < ephemeral_canonical_limit;
+            canonical_non_system_seen += 1;
             if let Some(wire) = to_anthropic_message(msg) {
                 messages.push(wire);
+                if within_ephemeral {
+                    rolling_wire_end = messages.len();
+                }
             }
         }
 
@@ -379,13 +389,18 @@ impl<T: HttpTransport> AnthropicProvider<T> {
 
         // Anthropic caches everything up to and including a marked block, and
         // serializes tools before system before messages. A current planner
-        // supplies an exact count-only boundary, so the marker lands on the
-        // last stable item in that order. A request without boundary metadata
-        // is legacy: preserve the historical trailing system/tool behavior.
-        let can_mark = matches!(
-            self.config.capabilities.cache_contract().behavior,
-            agent_runtime_core::provider::ProviderCacheBehavior::ExplicitBreakpoint { .. }
-        );
+        // supplies an exact count-only boundary, so the primary marker lands on
+        // the last stable item in that order. When the contract permits a
+        // second breakpoint and the planner supplies an active-turn rolling
+        // ephemeral conversation boundary, a second marker lands on the latest
+        // markable conversation message ahead of any changing TailContext.
+        let max_breakpoints = match self.config.capabilities.cache_contract().behavior {
+            agent_runtime_core::provider::ProviderCacheBehavior::ExplicitBreakpoint {
+                max_breakpoints,
+            } => max_breakpoints,
+            _ => 0,
+        };
+        let can_mark = max_breakpoints > 0;
         let breakpoint = json!({"type": "ephemeral"});
 
         let mut tools: Vec<Value> = request
@@ -481,6 +496,24 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                     })
                     .collect();
                 obj.insert("system".into(), Value::Array(blocks));
+            }
+            // Place a second rolling ephemeral breakpoint on the latest
+            // markable active-turn conversation message (strictly ahead of any
+            // TailContext/NoCache tail) when the contract provides breakpoint
+            // headroom. This keeps intra-turn tool loops cached across steps
+            // while preserving the primary stable-prefix breakpoint.
+            let stable_wire_end = boundary.stable_message_count as usize;
+            if max_breakpoints >= 2
+                && marked
+                && boundary.ephemeral_message_count > boundary.stable_message_count
+                && rolling_wire_end > stable_wire_end
+            {
+                let end = rolling_wire_end.min(messages.len());
+                for message in messages[stable_wire_end..end].iter_mut().rev() {
+                    if mark_message(message) {
+                        break;
+                    }
+                }
             }
         } else {
             let marks = can_mark
@@ -601,10 +634,12 @@ fn thinking_config(cfg: &ReasoningConfig, output_config: &mut Map<String, Value>
     Some(json!({"type": "enabled", "budget_tokens": budget}))
 }
 
-/// Adds an Anthropic cache marker to the final content block of one wire
-/// message. Text-only messages are expanded to the block form because the
-/// marker belongs to a content block, not the message envelope.
-fn mark_message(message: &mut Value) {
+/// Adds an Anthropic cache marker to the final cacheable content block of one
+/// wire message. Text-only messages are expanded to the block form because the
+/// marker belongs to a content block, not the message envelope. Thinking and
+/// redacted-thinking blocks are skipped because Anthropic rejects
+/// `cache_control` on thinking blocks.
+fn mark_message(message: &mut Value) -> bool {
     if let Some(text) = message
         .get("content")
         .and_then(Value::as_str)
@@ -615,13 +650,21 @@ fn mark_message(message: &mut Value) {
             "text": text,
             "cache_control": {"type": "ephemeral"},
         }]);
-        return;
+        return true;
     }
     if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
-        if let Some(block) = blocks.iter_mut().rev().find(|block| block.is_object()) {
+        if let Some(block) = blocks.iter_mut().rev().find(|block| {
+            block.is_object()
+                && !matches!(
+                    block.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                )
+        }) {
             block["cache_control"] = json!({"type": "ephemeral"});
+            return true;
         }
     }
+    false
 }
 
 /// Renders one canonical non-system message into an Anthropic wire message.
@@ -3305,6 +3348,106 @@ mod tests {
             "stable history"
         );
         assert_eq!(payload["messages"][1]["content"], "current input");
+    }
+
+    #[tokio::test]
+    async fn rolling_ephemeral_boundary_marks_active_conversation_before_tail_context() {
+        let request = ProviderRequest::new(
+            ModelId::new("claude-test"),
+            vec![
+                Message::system("stable system"),
+                Message::user("fix bug"),
+                Message::assistant(vec![
+                    ContentPart::Reasoning {
+                        text: "thinking".into(),
+                        redacted: false,
+                        signature: Some("sig-1".into()),
+                        producer: None,
+                    },
+                    ContentPart::ToolCall(ToolCall {
+                        id: ToolCallId::new("call-1"),
+                        name: "read".into(),
+                        arguments: json!({"path": "a.rs"}),
+                    }),
+                ]),
+                Message::tool_result(ToolResultBlock {
+                    call_id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    content: vec![ContentPart::text("file contents")],
+                    is_error: false,
+                }),
+                Message::user("TailContext budget notice"),
+            ],
+        )
+        .with_cache_boundary(ProviderCacheBoundary::new(0, 1, 0).with_ephemeral_message_count(3));
+
+        let payload = sent_payload(request).await;
+
+        assert_eq!(payload["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            payload["messages"][2]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            payload["messages"][3]["content"], "TailContext budget notice",
+            "TailContext after ephemeral_message_count must remain unmarked"
+        );
+    }
+
+    #[tokio::test]
+    async fn single_breakpoint_contract_omits_rolling_ephemeral_marker() {
+        let mut config = AnthropicConfig::new("http://x/v1", "claude-test");
+        config.capabilities.prompt_cache =
+            agent_runtime_core::provider::PromptCacheControl::Explicit { max_breakpoints: 1 };
+        config.capabilities.cache_contract = Some(ProviderCacheContract {
+            behavior: ProviderCacheBehavior::ExplicitBreakpoint { max_breakpoints: 1 },
+            ..ProviderCacheContract::default()
+        });
+        let request = ProviderRequest::new(
+            ModelId::new("claude-test"),
+            vec![
+                Message::system("stable system"),
+                Message::user("u1"),
+                Message::assistant(vec![ContentPart::text("a1")]),
+                Message::user("u2"),
+            ],
+        )
+        .with_cache_boundary(ProviderCacheBoundary::new(0, 1, 0).with_ephemeral_message_count(3));
+
+        let payload = sent_payload_with_config(request, config)
+            .await
+            .expect("single-breakpoint request succeeds");
+
+        assert_eq!(payload["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(payload["messages"][2]["content"], "u2");
+    }
+
+    #[test]
+    fn mark_message_skips_thinking_blocks() {
+        let mut thinking_only = json!({
+            "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "x", "signature": "s"}]
+        });
+        assert!(!mark_message(&mut thinking_only));
+        assert!(thinking_only["content"][0].get("cache_control").is_none());
+
+        let mut text_then_thinking = json!({
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "answer"},
+                {"type": "redacted_thinking", "data": "abc"}
+            ]
+        });
+        assert!(mark_message(&mut text_then_thinking));
+        assert_eq!(
+            text_then_thinking["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(
+            text_then_thinking["content"][1]
+                .get("cache_control")
+                .is_none()
+        );
     }
 
     #[tokio::test]

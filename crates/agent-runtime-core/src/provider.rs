@@ -1333,6 +1333,16 @@ pub struct ProviderCacheBoundary {
     /// Number of leading stable non-system messages.
     #[serde(default)]
     pub stable_message_count: u32,
+    /// Optional rolling ephemeral breakpoint over active-turn conversation
+    /// messages (excluding `TailContext` and `NoCache` fragments), counted
+    /// from the start of the non-system message lane. Zero requests no rolling
+    /// ephemeral message breakpoint.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ephemeral_message_count: u32,
+}
+
+const fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 impl ProviderCacheBoundary {
@@ -1346,7 +1356,15 @@ impl ProviderCacheBoundary {
             stable_tool_count,
             stable_system_block_count,
             stable_message_count,
+            ephemeral_message_count: 0,
         }
+    }
+
+    /// Attaches a rolling ephemeral conversation message boundary beyond the
+    /// stable message prefix for multi-breakpoint explicit-cache adapters.
+    pub const fn with_ephemeral_message_count(mut self, count: u32) -> Self {
+        self.ephemeral_message_count = count;
+        self
     }
 
     /// Whether at least one stable cacheable wire item exists.
