@@ -7,6 +7,30 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-11-29
+
+### Added
+
+- `ProviderCacheBoundary::ephemeral_message_count` and
+  `with_ephemeral_message_count` so `ContextPlanner` can advertise an
+  opportunistic rolling conversation breakpoint across contiguous
+  `ContextLane::Conversation` messages ahead of `TailContext`/`NoCache`
+  fragments during multi-step active tool loops without altering
+  `CacheIdentity`.
+
+### Changed
+
+- `AnthropicProvider` now places a second rolling `ephemeral` `cache_control`
+  breakpoint on the last markable wire message inside
+  `ephemeral_message_count` whenever the normalized cache contract provides at
+  least two breakpoints (`max_breakpoints >= 2`), and skips `thinking` /
+  `redacted_thinking` blocks when attaching `cache_control`.
+- `ActivationEpochs::advance` is now append-only, preserving the exact prior
+  epoch prefix order and appending newly activated capabilities in canonical
+  order so mid-session `registry.activate` calls do not reshuffle prior tool
+  schemas and invalidate prompt caches. `ActivationEpochs::restore` remains
+  compatible with legacy globally sorted persisted epochs.
+
 ## [0.12.1] - 2026-11-27
 
 ### Added
