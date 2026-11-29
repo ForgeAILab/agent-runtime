@@ -38,8 +38,9 @@ causes, all in this runtime.
   the fragments of that request when they recur, with a 5% safety margin and
   clamped bounds. New fragments keep the raw estimate. One scalar does not fit
   every mix: on Doom, compacted history was overestimated about 3.8× while
-  bounded tool results were underestimated. Small or unreported counts leave the calibration unchanged. The
-  sizer's revision and confidence are unchanged.
+  bounded tool results were underestimated. Small or unreported counts leave
+  the calibration unchanged. The sizer's revision and confidence are
+  unchanged.
 - `RunPlanner` keeps the compaction decisions behind the last committed plan
   and replays them before the budget check on every later plan: identical
   replacement content for fragments whose original content is unchanged and

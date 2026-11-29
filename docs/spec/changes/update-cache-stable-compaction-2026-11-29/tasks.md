@@ -5,7 +5,7 @@
 - [x] 1.2 Test that a revision leaves the history prefix of the rendered request unchanged.
 
 ## 2. Provider-calibrated estimates
-- [x] 2.1 Add a bounded calibration scale to `RunPlanner` and a scaling sizer wrapper used for planning and correction budgets.
+- [x] 2.1 Add a bounded calibration scale to `RunPlanner` and a sizer wrapper that scales observed fragments during planning. Correction budgets keep the raw sizer.
 - [x] 2.2 Observe provider-reported input after each attempt whose request matches its plan.
 - [x] 2.3 Unit tests: calibration applies, small samples are ignored, bounds hold.
 
