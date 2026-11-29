@@ -406,14 +406,17 @@ impl ContextContributor for TodoComponent {
             PlanSensitivity::Public => Sensitivity::Public,
             PlanSensitivity::Sensitive => Sensitivity::Sensitive,
         };
+        // The plan trails the conversation: it changes during a turn, and a
+        // changing fragment ahead of history would rewrite the provider
+        // prefix of every later message on each revision.
         let fragment = ContextFragment::new(
             "harness:todo-plan",
-            FragmentKind::Memory,
+            FragmentKind::Continuation,
             FragmentSource::Host,
             RegistryRevision::new(format!("todo-plan-{}", state.revision)),
             FragmentContent::Text(rendered),
         )
-        .with_position(ContextPosition::new(ContextLane::Memory, 10_000))
+        .with_position(ContextPosition::new(ContextLane::TailContext, 10_000))
         .with_cache_class(CacheClass::NoCache)
         .with_sensitivity(sensitivity);
         Ok(ContextPatch::new(vec![fragment]))

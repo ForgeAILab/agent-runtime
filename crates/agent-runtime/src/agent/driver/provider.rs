@@ -900,6 +900,8 @@ impl Driver {
         // payload validation may fail synchronously before any provider I/O;
         // committing earlier would seed a false baseline for a request the
         // provider never received. Retries share this one-shot boundary.
+        // Only a request built from a plan can calibrate that plan's sizer.
+        let planned_request = provider_plan.is_some();
         let mut provider_plan = provider_plan;
         loop {
             if turn_cancel.is_cancelled() {
@@ -1362,6 +1364,20 @@ impl Driver {
                     .expect("session state poisoned")
                     .record_usage(record.clone());
                 emitter.emit(turn.clone(), RuntimeEvent::Usage { record });
+            }
+            let reported_input = {
+                use agent_runtime_core::usage::CounterKind;
+                usage
+                    .get(CounterKind::InputUncached)
+                    .saturating_add(usage.get(CounterKind::InputCached))
+                    .saturating_add(usage.get(CounterKind::CacheWrite))
+            };
+            if planned_request
+                && reported_input > 0
+                && request.messages.len() == original_message_count
+                && request.model == planner.profile().model
+            {
+                planner.observe_provider_input(reported_input);
             }
 
             let cache_contract = self

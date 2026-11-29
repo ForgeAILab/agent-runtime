@@ -37,11 +37,11 @@ pub use budget::{
 pub use cache::{CachePlan, ProviderCacheCapability, ProviderCachePlan, SegmentFingerprint};
 #[allow(deprecated)]
 pub use compaction::{
-    CompactionError, CompactionErrorKind, CompactionOutcome, CompactionPolicy, CompactionResult,
-    LosslessSummaryClassification, LosslessSummaryProducer, LosslessSummaryProvenance,
-    MAX_LOSSLESS_CHILD_IDS, MAX_LOSSLESS_CLASSIFICATION_REVISIONS, MAX_LOSSLESS_ID_CHARS,
-    MAX_LOSSLESS_METADATA_CHARS, SemanticCompactor, StructuralCompactor, SummaryProvenance,
-    SummaryProvenanceError, validate_compacted,
+    CompactionError, CompactionErrorKind, CompactionMemo, CompactionOutcome, CompactionPolicy,
+    CompactionResult, LosslessSummaryClassification, LosslessSummaryProducer,
+    LosslessSummaryProvenance, MAX_LOSSLESS_CHILD_IDS, MAX_LOSSLESS_CLASSIFICATION_REVISIONS,
+    MAX_LOSSLESS_ID_CHARS, MAX_LOSSLESS_METADATA_CHARS, SemanticCompactor, StructuralCompactor,
+    SummaryProvenance, SummaryProvenanceError, validate_compacted,
 };
 pub use fragment::{
     CacheClass, ContextFragment, ContextLane, ContextPosition, ConversationGroupId,

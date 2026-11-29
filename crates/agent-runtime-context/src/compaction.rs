@@ -1446,6 +1446,119 @@ impl StructuralCompactor {
     }
 }
 
+/// The compaction decisions behind one committed plan, kept so the next plan
+/// can reproduce them byte for byte.
+///
+/// Each request rebuilds its fragments from canonical history. Without a
+/// memo, every over-budget request re-runs the structural stages from the
+/// full history, and the set of bounded fragments shifts as history grows,
+/// which rewrites the provider-visible prefix on almost every request.
+/// Replaying the memo first keeps compacted content identical until the
+/// replayed set itself exceeds the budget.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CompactionMemo {
+    entries: BTreeMap<FragmentId, MemoEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct MemoEntry {
+    /// Identity of the uncompacted fragment the decision was made for.
+    original: Fingerprint,
+    /// The replacement content, or `None` when the fragment was evicted.
+    replacement: Option<FragmentContent>,
+}
+
+/// Identity of a fragment's content for replay. Placement and cache class are
+/// excluded: they can change between requests without changing a byte the
+/// decision depends on.
+fn memo_key(fragment: &ContextFragment) -> Fingerprint {
+    let content =
+        serde_json::to_vec(&fragment.content).expect("fragment content is JSON serializable");
+    let mut bytes = Vec::with_capacity(content.len() + 64);
+    bytes.extend_from_slice(fragment.id.as_str().as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(fragment.kind.as_str().as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(fragment.revision.as_str().as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&content);
+    Fingerprint::of(bytes)
+}
+
+impl CompactionMemo {
+    /// Whether the memo holds no decision.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The number of fragments the memo replaces or evicts.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Records every fragment of `original` that `compacted` replaced or
+    /// dropped. Fragments are matched by id.
+    pub fn record(original: &[ContextFragment], compacted: &[ContextFragment]) -> Self {
+        let retained: BTreeMap<&FragmentId, &ContextFragment> = compacted
+            .iter()
+            .map(|fragment| (&fragment.id, fragment))
+            .collect();
+        let mut entries = BTreeMap::new();
+        for fragment in original {
+            let replacement = match retained.get(&fragment.id) {
+                None => None,
+                Some(kept) if kept.content == fragment.content => continue,
+                Some(kept) => Some(kept.content.clone()),
+            };
+            entries.insert(
+                fragment.id.clone(),
+                MemoEntry {
+                    original: memo_key(fragment),
+                    replacement,
+                },
+            );
+        }
+        Self { entries }
+    }
+
+    /// Applies the recorded decisions to `fragments`.
+    ///
+    /// A decision applies only to a fragment that is optional and whose
+    /// content is unchanged since it was recorded. Returns `None` when no
+    /// decision applies or when the replayed set fails [`validate_compacted`],
+    /// so the caller falls back to a fresh compaction.
+    pub fn replay(
+        &self,
+        fragments: &[ContextFragment],
+    ) -> Option<(Vec<ContextFragment>, CompactionOutcome)> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let mut outcome = CompactionOutcome::default();
+        let mut replayed = Vec::with_capacity(fragments.len());
+        for fragment in fragments {
+            let decision = self.entries.get(&fragment.id).filter(|entry| {
+                fragment.requirement == Requirement::Optional
+                    && entry.original == memo_key(fragment)
+            });
+            match decision.map(|entry| &entry.replacement) {
+                None => replayed.push(fragment.clone()),
+                Some(None) => outcome.evicted.push(fragment.id.clone()),
+                Some(Some(content)) => {
+                    let mut kept = fragment.clone();
+                    kept.content = content.clone();
+                    outcome.bounded.push(fragment.id.clone());
+                    replayed.push(kept);
+                }
+            }
+        }
+        if outcome.is_noop() || validate_compacted(fragments, &replayed, &outcome).is_err() {
+            return None;
+        }
+        Some((replayed, outcome))
+    }
+}
+
 impl Compactor for StructuralCompactor {
     fn compact(
         &self,
@@ -2810,5 +2923,77 @@ mod tests {
             .expect("compact_with_sizer must size framing accurately and fit input_budget");
         assert!(plan.input_tokens() <= 250);
         assert!(!plan.compaction_outcome().evicted.is_empty());
+    }
+
+    /// A bounded fragment, an evicted fragment, and an untouched fragment, with
+    /// the uncompacted originals they came from.
+    fn memo_fixture() -> (Vec<ContextFragment>, Vec<ContextFragment>) {
+        let original = vec![
+            required_system("sys", "be helpful"),
+            history_fragment("history:0", 0, &"a".repeat(2_000)),
+            memory_fragment("memory:0", "stale note"),
+            history_fragment("history:1", 1, "short"),
+        ];
+        let mut bounded = original[1].clone();
+        bounded.content = FragmentContent::Text("a".repeat(200));
+        let compacted = vec![original[0].clone(), bounded, original[3].clone()];
+        (original, compacted)
+    }
+
+    /// Requirement "Compaction decisions replay across requests".
+    #[test]
+    fn a_memo_replays_identical_bounded_content_and_evictions() {
+        let (original, compacted) = memo_fixture();
+        let memo = CompactionMemo::record(&original, &compacted);
+        assert_eq!(memo.len(), 2);
+
+        // The next request carries the same fragments plus a new one.
+        let mut next = original.clone();
+        next.push(history_fragment("history:2", 2, "new exchange"));
+        let (replayed, outcome) = memo.replay(&next).expect("decisions apply");
+
+        let mut expected = compacted.clone();
+        expected.push(next[4].clone());
+        assert_eq!(replayed, expected);
+        assert_eq!(outcome.bounded, vec![FragmentId::new("history:0")]);
+        assert_eq!(outcome.evicted, vec![FragmentId::new("memory:0")]);
+    }
+
+    #[test]
+    fn a_memo_ignores_changed_content_and_required_fragments() {
+        let (original, compacted) = memo_fixture();
+        let memo = CompactionMemo::record(&original, &compacted);
+
+        let mut changed = original.clone();
+        changed[1].content = FragmentContent::Text("b".repeat(2_000));
+        changed[2] = ContextFragment::new(
+            "memory:0",
+            FragmentKind::Memory,
+            FragmentSource::Host,
+            RegistryRevision::from_content("stale note"),
+            FragmentContent::Text("stale note".to_owned()),
+        );
+        assert!(
+            memo.replay(&changed).is_none(),
+            "neither changed content nor a now-required fragment is replayed"
+        );
+    }
+
+    #[test]
+    fn a_memo_that_would_split_a_conversation_group_does_not_replay() {
+        let group = ConversationGroupId::new("turn:0");
+        let mut first = history_fragment("history:0", 0, "first");
+        first.conversation_group = Some(group.clone());
+        let mut second = history_fragment("history:1", 1, "second");
+        second.conversation_group = Some(group);
+        let original = vec![required_system("sys", "be helpful"), first, second];
+        let memo = CompactionMemo::record(&original, &original[..1]);
+
+        // One member changed since the group was evicted, so only the other
+        // would be dropped. That splits the group, so nothing replays.
+        let mut next = original.clone();
+        next[2].content = FragmentContent::Text("edited".to_owned());
+        assert!(memo.replay(&next).is_none());
+        assert!(memo.replay(&original).is_some());
     }
 }

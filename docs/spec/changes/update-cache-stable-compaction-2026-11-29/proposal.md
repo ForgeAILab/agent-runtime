@@ -1,0 +1,64 @@
+---
+created_at: 2026-11-29T20:30:00Z
+updated_at: 2026-11-29T20:30:00Z
+---
+
+# Proposal: Keep the provider cache prefix stable under todo updates and compaction
+
+## Why
+
+Smith's 2026-11-29 prog-bench run on gpt-5.6-luna cached 88% of input. Codex
+cached 97.8% on the same twelve tasks. Per-request usage traces show three
+causes, all in this runtime.
+
+1. **The todo plan sits ahead of the conversation.** `harness:todo-plan` is a
+   `Memory`-lane fragment, so every `write_todos` revision rewrites the request
+   before the whole history. 27 of the 36 requests that followed a
+   `write_todos` call fell back to the 5,760-token base prefix: 1.35M
+   uncached tokens.
+2. **Estimates are never checked against provider usage.** On gpt-5.6-luna
+   the char-ratio sizer ran about 1.45× high: an estimated 255K was a reported
+   174K. Compaction therefore began about 80K tokens below the real input
+   limit.
+3. **Compaction is recomputed from scratch on every request.** Once the
+   uncompacted history exceeds the budget, each request re-runs the structural
+   stages from the full history. The stages bound the largest tool results
+   first, so the bounded set shifts as history grows and the prefix breaks
+   again. In Doom, 109 consecutive budget compactions left 3.9M input tokens
+   uncached. Codex left 287K uncached on the same task.
+
+## What Changes
+
+- The todo plan is contributed as `Continuation` content in
+  `ContextLane::TailContext`, after the conversation. Its rendering is
+  unchanged.
+- `RunPlanner` calibrates its sizer from provider-reported input. After an
+  attempt whose request matches its plan, the ratio of reported input
+  (uncached + cached + cache write) to the raw estimate becomes the scale for
+  the fragments of that request when they recur, with a 5% safety margin and
+  clamped bounds. New fragments keep the raw estimate. One scalar does not fit
+  every mix: on Doom, compacted history was overestimated about 3.8× while
+  bounded tool results were underestimated. Small or unreported counts leave the calibration unchanged. The
+  sizer's revision and confidence are unchanged.
+- `RunPlanner` keeps the compaction decisions behind the last committed plan
+  and replays them before the budget check on every later plan: identical
+  replacement content for fragments whose original content is unchanged and
+  still optional. The uncompacted history is never judged again, so a scale
+  measured on compacted content is never applied to uncompacted content. A
+  fresh structural compaction runs on top only when the replayed set exceeds
+  the budget. Replay that fails compaction validation falls back to today's
+  fresh compaction. Replayed decisions emit no `context_compacted` event.
+
+## Impact
+
+- Affected spec: `context-management`.
+- Affected code: `agent-runtime-context` (`compaction.rs`),
+  `agent-runtime` (`agent/planning.rs`, `agent/driver/provider.rs`,
+  `harness/todos.rs`).
+- No checkpoint or wire revision changes. Calibration and compaction memo are
+  session-memory state. A resumed session starts uncalibrated with no memo,
+  so its first compaction is fresh.
+- On Anthropic, the adapter still folds every system-role message into the
+  top-level `system` field, so the tail todo plan is no better placed there
+  than before. Emitting mid-conversation system messages there is a separate
+  change.

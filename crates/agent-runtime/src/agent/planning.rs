@@ -20,19 +20,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use agent_runtime_context::budget::{ContextBudget, ContextError, ContextPolicy};
+use agent_runtime_context::budget::{BudgetReport, ContextBudget, ContextError, ContextPolicy};
 use agent_runtime_context::cache::{CachePlan, ProviderCacheCapability};
 use agent_runtime_context::compaction::{
-    CompactionOutcome, LosslessSummaryProducer as ContextLosslessSummaryProducer,
-    LosslessSummaryProvenance, StructuralCompactor, SummaryProvenance,
+    CompactionError, CompactionMemo, CompactionOutcome, CompactionResult,
+    LosslessSummaryProducer as ContextLosslessSummaryProducer, LosslessSummaryProvenance,
+    StructuralCompactor, SummaryProvenance,
 };
 use agent_runtime_context::fragment::{
     CacheClass, ContextFragment, ContextLane, ContextPosition, ConversationGroupId,
     FragmentContent, FragmentKind, FragmentSource, Sensitivity, ToolExchange,
 };
 use agent_runtime_context::plan::{ContextPlan, PlanInputs};
-use agent_runtime_context::planner::ContextPlanner;
-use agent_runtime_context::sizing::RequestSizer;
+use agent_runtime_context::planner::{Compactor, ContextPlanner};
+use agent_runtime_context::sizing::{EstimationConfidence, RequestSizer};
+use agent_runtime_core::catalog::ComponentRef;
 use agent_runtime_core::catalog::ResolvedModelProfile;
 use agent_runtime_core::content::{ContentPart, Message, ReasoningProducer, Role};
 use agent_runtime_core::ids::ToolCallId;
@@ -66,6 +68,15 @@ const PREVIOUS_CACHE_STATE_REVISION: &str = "previous-cache-state-1";
 /// Number of most-recent completed intra-turn tool exchanges kept
 /// `Requirement::Required` while an active turn is still in flight.
 const RECENT_INTRA_TURN_EXCHANGES_TO_KEEP_REQUIRED: usize = 2;
+/// Smallest reported and estimated input, in tokens, that may calibrate the
+/// sizer. Smaller requests are dominated by framing and give a noisy ratio.
+const MIN_CALIBRATION_TOKENS: u64 = 4_096;
+/// Headroom applied on top of the measured ratio, in parts per million, so a
+/// calibrated estimate stays slightly above the provider's count.
+const CALIBRATION_MARGIN_PPM: u64 = 1_050_000;
+/// Bounds on the calibration scale, in parts per million.
+const MIN_CALIBRATION_SCALE_PPM: u64 = 250_000;
+const MAX_CALIBRATION_SCALE_PPM: u64 = 2_000_000;
 
 /// Result of validating a persisted cache baseline against this planner.
 ///
@@ -110,6 +121,133 @@ impl RunRevisions {
     }
 }
 
+/// The sizer's measured error against provider-reported input.
+///
+/// The scale is the ratio of reported input to the raw estimate of the last
+/// observed request. It applies only to fragments that were in that request:
+/// they are almost all of the next request, so the ratio fits them, while new
+/// content keeps the raw estimate instead of inheriting a ratio measured on a
+/// different mix of history, tool results, and reasoning.
+#[derive(Debug, Default)]
+struct InputCalibration {
+    /// Parts per million applied to observed fragments; zero when uncalibrated.
+    scale_ppm: u32,
+    /// Content hashes of the fragments the scale was measured on.
+    observed: std::sync::Arc<BTreeSet<Fingerprint>>,
+    /// The committed request whose provider usage has not been observed yet.
+    awaiting: Option<CalibrationSample>,
+}
+
+#[derive(Debug, Clone)]
+struct CalibrationSample {
+    raw_tokens: u64,
+    fragments: std::sync::Arc<BTreeSet<Fingerprint>>,
+}
+
+/// State produced by one plan that takes effect only if that plan crosses the
+/// provider boundary.
+#[derive(Debug)]
+struct StagedPlanState {
+    plan: Fingerprint,
+    memo: std::sync::Arc<CompactionMemo>,
+    sample: CalibrationSample,
+}
+
+/// Scales the inner sizer's count for fragments observed in the calibration
+/// request. Identity and confidence are the inner sizer's, so calibration
+/// never changes a plan fingerprint.
+#[derive(Debug)]
+struct CalibratedSizer<'a> {
+    inner: &'a dyn RequestSizer,
+    scale_ppm: u32,
+    observed: &'a BTreeSet<Fingerprint>,
+}
+
+impl CalibratedSizer<'_> {
+    fn scale(&self, tokens: u32) -> u32 {
+        let scaled = (u64::from(tokens) * u64::from(self.scale_ppm)).div_ceil(1_000_000);
+        u32::try_from(scaled).unwrap_or(u32::MAX)
+    }
+}
+
+impl RequestSizer for CalibratedSizer<'_> {
+    fn size_fragment(&self, fragment: &ContextFragment) -> u32 {
+        let tokens = self.inner.size_fragment(fragment);
+        if self.scale_ppm == 0 || !self.observed.contains(&fragment.content_hash()) {
+            return tokens;
+        }
+        self.scale(tokens)
+    }
+
+    fn size_message(&self, message: &Message) -> u32 {
+        self.inner.size_message(message)
+    }
+
+    fn size_tool_schema(&self, schema: &ToolSchema) -> u32 {
+        self.inner.size_tool_schema(schema)
+    }
+
+    fn revision(&self) -> ComponentRef {
+        self.inner.revision()
+    }
+
+    fn confidence(&self) -> EstimationConfidence {
+        self.inner.confidence()
+    }
+}
+
+/// Records the fragment set a compactor returned, so the planner can derive
+/// the decisions to replay on the next request.
+#[derive(Debug)]
+struct CapturingCompactor<'a> {
+    inner: &'a StructuralCompactor,
+    output: Mutex<Option<Vec<ContextFragment>>>,
+}
+
+impl CapturingCompactor<'_> {
+    fn capture(&self, result: &Option<CompactionResult>) {
+        if let Some(result) = result {
+            *self
+                .output
+                .lock()
+                .expect("compaction capture lock poisoned") = Some(result.fragments.clone());
+        }
+    }
+
+    fn into_output(self) -> Option<Vec<ContextFragment>> {
+        self.output
+            .into_inner()
+            .expect("compaction capture lock poisoned")
+    }
+}
+
+impl Compactor for CapturingCompactor<'_> {
+    fn compact(
+        &self,
+        fragments: &[ContextFragment],
+        report: &BudgetReport,
+        budget: &ContextBudget,
+    ) -> Result<Option<CompactionResult>, CompactionError> {
+        let result = self.inner.compact(fragments, report, budget)?;
+        self.capture(&result);
+        Ok(result)
+    }
+
+    fn compact_with_sizer(
+        &self,
+        fragments: &[ContextFragment],
+        report: &BudgetReport,
+        budget: &ContextBudget,
+        sizer: &dyn RequestSizer,
+    ) -> Result<Option<CompactionResult>, CompactionError> {
+        let result = self
+            .inner
+            .compact_with_sizer(fragments, report, budget, sizer)?;
+        self.capture(&result);
+        Ok(result)
+    }
+}
+
 #[derive(Debug)]
 struct CommittedCachePlan {
     plan: CachePlan,
@@ -139,6 +277,12 @@ pub struct RunPlanner {
     /// the latest turn. It is retained only as a Runtime-owned maintenance
     /// seam; callers cannot replace its identity or prompt contents.
     last_plan: Mutex<Option<ContextPlan>>,
+    /// Compaction decisions behind the last provider-committed plan.
+    compaction_memo: Mutex<std::sync::Arc<CompactionMemo>>,
+    /// The sizer's measured error against provider-reported input.
+    calibration: Mutex<InputCalibration>,
+    /// Memo and calibration sample of the latest plan, applied on commit.
+    staged: Mutex<Option<StagedPlanState>>,
 }
 
 /// What one planned turn produced.
@@ -176,6 +320,9 @@ impl RunPlanner {
             previous_cache: Mutex::new(None),
             input_cap: None,
             last_plan: Mutex::new(None),
+            compaction_memo: Mutex::new(std::sync::Arc::default()),
+            calibration: Mutex::new(InputCalibration::default()),
+            staged: Mutex::new(None),
         }
     }
 
@@ -368,6 +515,41 @@ impl RunPlanner {
             self.commit_cache_plan(cache_plan);
         }
         *self.last_plan.lock().expect("last plan lock poisoned") = Some(plan.clone());
+        let staged = self
+            .staged
+            .lock()
+            .expect("staged plan lock poisoned")
+            .take();
+        if let Some(staged) = staged.filter(|staged| staged.plan == plan.fingerprint()) {
+            *self
+                .compaction_memo
+                .lock()
+                .expect("compaction memo lock poisoned") = staged.memo;
+            self.calibration
+                .lock()
+                .expect("calibration lock poisoned")
+                .awaiting = Some(staged.sample);
+        }
+    }
+
+    /// Calibrates the sizer from the provider's input count for the last
+    /// committed request. The caller reports only an attempt whose request
+    /// matched its plan; the first such report per commit is used.
+    pub(crate) fn observe_provider_input(&self, reported_input: u64) {
+        let mut calibration = self.calibration.lock().expect("calibration lock poisoned");
+        let Some(sample) = calibration.awaiting.take() else {
+            return;
+        };
+        if reported_input < MIN_CALIBRATION_TOKENS || sample.raw_tokens < MIN_CALIBRATION_TOKENS {
+            return;
+        }
+        let scale = (u128::from(reported_input) * u128::from(CALIBRATION_MARGIN_PPM))
+            / u128::from(sample.raw_tokens);
+        let scale = u64::try_from(scale)
+            .unwrap_or(MAX_CALIBRATION_SCALE_PPM)
+            .clamp(MIN_CALIBRATION_SCALE_PPM, MAX_CALIBRATION_SCALE_PPM);
+        calibration.scale_ppm = u32::try_from(scale).unwrap_or(u32::MAX);
+        calibration.observed = sample.fragments;
     }
 
     /// Retires the provider-cache predecessor and maintenance seam after a
@@ -548,8 +730,35 @@ impl RunPlanner {
             active_turn_start,
         );
 
-        let mut planner =
-            ContextPlanner::new(&self.profile, self.sizer.as_ref(), self.policy.clone());
+        // Replay the committed compaction before the budget check. Judging the
+        // uncompacted history again would re-run compaction from scratch and
+        // shift which fragments are bounded, rewriting the provider prefix.
+        let memo = self
+            .compaction_memo
+            .lock()
+            .expect("compaction memo lock poisoned")
+            .clone();
+        let (original, base) = match memo.replay(&fragments) {
+            Some((replayed, _)) => (Some(fragments), replayed),
+            None => (None, fragments),
+        };
+        let planned_base = base.clone();
+
+        let (scale_ppm, observed) = {
+            let calibration = self.calibration.lock().expect("calibration lock poisoned");
+            (calibration.scale_ppm, calibration.observed.clone())
+        };
+        let sizer = CalibratedSizer {
+            inner: self.sizer.as_ref(),
+            scale_ppm,
+            observed: &observed,
+        };
+        let compactor = self.compactor.as_ref().map(|inner| CapturingCompactor {
+            inner,
+            output: Mutex::new(None),
+        });
+
+        let mut planner = ContextPlanner::new(&self.profile, &sizer, self.policy.clone());
         if let Some(cap) = self.input_cap {
             planner = planner.with_input_cap(cap);
         }
@@ -565,14 +774,35 @@ impl RunPlanner {
             .expect("cache plan lock poisoned")
             .clone();
         let plan = planner.plan_with_cache_and_revisions(
-            fragments,
-            self.compactor
+            base,
+            compactor
                 .as_ref()
                 .map(|compactor| compactor as &dyn agent_runtime_context::Compactor),
             &self.cache_capability,
             previous.as_ref().map(|previous| &previous.plan),
             self.plan_inputs(revisions),
         )?;
+
+        let compacted = compactor.and_then(CapturingCompactor::into_output);
+        let sent: &[ContextFragment] = compacted.as_deref().unwrap_or(&planned_base);
+        let memo = CompactionMemo::record(original.as_deref().unwrap_or(&planned_base), sent);
+        let raw_tokens = sent
+            .iter()
+            .map(|fragment| u64::from(self.sizer.size_fragment(fragment)))
+            .sum();
+        let fragments_sent = plan
+            .segments()
+            .iter()
+            .map(|segment| segment.content_hash.clone())
+            .collect();
+        *self.staged.lock().expect("staged plan lock poisoned") = Some(StagedPlanState {
+            plan: plan.fingerprint(),
+            memo: std::sync::Arc::new(memo),
+            sample: CalibrationSample {
+                raw_tokens,
+                fragments: std::sync::Arc::new(fragments_sent),
+            },
+        });
 
         let plan = if semantic_provenance.is_empty() {
             plan
@@ -1085,6 +1315,248 @@ mod tests {
             cache_policy: None,
             provenance: BTreeMap::new(),
         }
+    }
+
+    /// One active turn of `steps` read exchanges. Earlier outputs are larger,
+    /// so largest-first bounding reaches further back as history grows.
+    fn tool_loop(steps: usize) -> Vec<Message> {
+        let mut history = vec![Message::user("implement the feature")];
+        for step in 0..steps {
+            let call_id = ToolCallId::new(format!("call-{step}"));
+            history.push(Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                id: call_id.clone(),
+                name: "read".into(),
+                arguments: serde_json::json!({"step": step}),
+            })]));
+            history.push(Message::tool_result(ToolResultBlock {
+                call_id,
+                name: "read".into(),
+                content: vec![ContentPart::text(format!(
+                    "step-{step}-output: {}",
+                    "o".repeat(3_000 - 200 * step)
+                ))],
+                is_error: false,
+            }));
+        }
+        history
+    }
+
+    fn compacting_planner() -> RunPlanner {
+        RunPlanner::new(
+            profile(3_200),
+            "fake",
+            Arc::new(CharRatioSizer::default()),
+            ContextPolicy::new(RegistryRevision::new("ctx-1"), 200, 0),
+            Some(StructuralCompactor::new(CompactionPolicy::new(
+                RegistryRevision::new("compact-replay-1"),
+                2_400,
+                2_000,
+            ))),
+            ProviderCacheCapability::none(RegistryRevision::new("cache-1"), "fake"),
+            RunRevisions::empty(),
+        )
+    }
+
+    fn plan_loop(planner: &RunPlanner, history: &[Message]) -> PlannedTurn {
+        planner
+            .plan_activated_turn_from(
+                Some("system"),
+                history,
+                &[],
+                &[],
+                0,
+                planner.revisions(),
+                &[],
+            )
+            .expect("the tool loop fits after compaction")
+    }
+
+    /// Requirement "Compaction decisions replay across requests".
+    #[test]
+    fn a_committed_compaction_replays_so_the_next_request_keeps_its_prefix() {
+        let planner = compacting_planner();
+        let history = tool_loop(10);
+        let first = plan_loop(&planner, &history);
+        assert!(!first.plan.compaction_outcome().bounded.is_empty());
+        planner.commit_provider_plan(&first.plan);
+
+        // Two more exchanges: the replayed set still fits the budget, while a
+        // from-scratch compaction back to the low watermark must bound more.
+        let grown = tool_loop(12);
+        assert_eq!(grown[..history.len()], history[..]);
+        let second = plan_loop(&planner, &grown);
+
+        // The replayed set plus the new exchanges still fits, so the whole first
+        // request renders byte for byte as the start of the second.
+        let unchanged = first.plan.messages().len();
+        assert!(second.plan.compaction_outcome().is_noop());
+        assert_eq!(
+            second.plan.messages()[..unchanged],
+            first.plan.messages()[..unchanged],
+        );
+
+        // Without the memo, the same request is compacted from scratch and
+        // bounds a different set, which is the regression this guards.
+        let fresh = plan_loop(&compacting_planner(), &grown);
+        assert_ne!(
+            fresh.plan.messages()[..unchanged],
+            first.plan.messages()[..unchanged],
+        );
+    }
+
+    #[test]
+    fn an_uncommitted_plan_does_not_seed_replay() {
+        let planner = compacting_planner();
+        let history = tool_loop(10);
+        let first = plan_loop(&planner, &history);
+        assert!(!first.plan.compaction_outcome().is_noop());
+        assert!(
+            planner
+                .compaction_memo
+                .lock()
+                .expect("compaction memo lock poisoned")
+                .is_empty()
+        );
+    }
+
+    /// Requirement "Volatile harness state trails the conversation".
+    #[test]
+    fn a_tail_todo_revision_keeps_the_history_prefix() {
+        fn todo(revision: u32) -> ContextFragment {
+            ContextFragment::new(
+                "harness:todo-plan",
+                FragmentKind::Continuation,
+                FragmentSource::Host,
+                RegistryRevision::new(format!("todo-plan-{revision}")),
+                FragmentContent::Text(format!("<todo_plan revision=\"{revision}\">")),
+            )
+            .with_position(ContextPosition::new(ContextLane::TailContext, 10_000))
+            .with_cache_class(CacheClass::NoCache)
+        }
+        let planner = planner(100_000);
+        let history = tool_loop(2);
+        let plan = |history: &[Message], revision| {
+            planner
+                .plan_activated_turn_from(
+                    Some("system"),
+                    history,
+                    &[],
+                    &[todo(revision)],
+                    0,
+                    planner.revisions(),
+                    &[],
+                )
+                .expect("plan")
+        };
+        let first = plan(&history, 1);
+        let second = plan(&tool_loop(3), 2);
+
+        let sent = first.plan.messages().len() - 1;
+        assert_eq!(
+            second.plan.messages()[..sent],
+            first.plan.messages()[..sent]
+        );
+        assert!(
+            second
+                .plan
+                .messages()
+                .last()
+                .expect("todo message")
+                .joined_text()
+                .contains("revision=\"2\"")
+        );
+    }
+
+    fn calibration_planner() -> RunPlanner {
+        planner(200_000)
+    }
+
+    /// Requirement "Provider-calibrated input estimates".
+    #[test]
+    fn provider_input_scales_only_the_fragments_it_observed() {
+        let system = "s".repeat(80_000);
+        let planner = calibration_planner();
+        let first = planner
+            .plan_turn(Some(&system), &[Message::user("hi")], &[])
+            .unwrap();
+        planner.commit_provider_plan(&first.plan);
+        let raw_first = u64::from(first.plan.input_tokens());
+        planner.observe_provider_input(raw_first / 2);
+
+        let next = [Message::user("hi"), Message::text(Role::Assistant, "ok")];
+        let calibrated = planner.plan_turn(Some(&system), &next, &[]).unwrap();
+        let uncalibrated = calibration_planner()
+            .plan_turn(Some(&system), &next, &[])
+            .unwrap();
+
+        let observed: BTreeSet<Fingerprint> = first
+            .plan
+            .segments()
+            .iter()
+            .map(|segment| segment.content_hash.clone())
+            .collect();
+        let scale = (raw_first / 2) * CALIBRATION_MARGIN_PPM / raw_first;
+        let expected: u32 = uncalibrated
+            .plan
+            .segments()
+            .iter()
+            .map(|segment| {
+                if observed.contains(&segment.content_hash) {
+                    (u64::from(segment.tokens) * scale).div_ceil(1_000_000) as u32
+                } else {
+                    segment.tokens
+                }
+            })
+            .sum();
+        assert!(
+            uncalibrated
+                .plan
+                .segments()
+                .iter()
+                .any(|segment| !observed.contains(&segment.content_hash)),
+            "the new assistant message was not observed"
+        );
+        assert_eq!(
+            calibrated.plan.input_tokens(),
+            expected,
+            "observed fragments are scaled; the new assistant message is not"
+        );
+    }
+
+    #[test]
+    fn small_or_unmatched_reports_do_not_calibrate() {
+        let system = "s".repeat(80_000);
+        let planner = calibration_planner();
+        let first = planner
+            .plan_turn(Some(&system), &[Message::user("hi")], &[])
+            .unwrap();
+        // Usage without a commit has no request to calibrate.
+        planner.observe_provider_input(1_000);
+        planner.commit_provider_plan(&first.plan);
+        planner.observe_provider_input(1_000);
+        let next = planner
+            .plan_turn(Some(&system), &[Message::user("hi")], &[])
+            .unwrap();
+        assert_eq!(next.plan.input_tokens(), first.plan.input_tokens());
+    }
+
+    #[test]
+    fn calibration_scale_is_bounded() {
+        let system = "s".repeat(80_000);
+        let planner = calibration_planner();
+        let first = planner
+            .plan_turn(Some(&system), &[Message::user("hi")], &[])
+            .unwrap();
+        planner.commit_provider_plan(&first.plan);
+        planner.observe_provider_input(u64::from(first.plan.input_tokens()) * 100);
+        assert_eq!(
+            planner
+                .calibration
+                .lock()
+                .expect("calibration lock poisoned")
+                .scale_ppm,
+            MAX_CALIBRATION_SCALE_PPM as u32
+        );
     }
 
     fn planner(context_tokens: u32) -> RunPlanner {
