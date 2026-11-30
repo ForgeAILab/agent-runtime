@@ -5,7 +5,8 @@
 - [x] 1.2 Test that a revision leaves the history prefix of the rendered request unchanged.
 - [x] 1.3 Carry the plan by its `write_todos` result: `ContextFragment::carried_by`, an omit-and-pin pass in `RunPlanner`, the contributor names its carrier; the tail placement remains as the fallback. Tests: carried plan omitted with its carrier kept from compaction (fails without the pin), changed carrier falls back to the tail.
 
-- [ ] 1.4 Decide the carrier-less plan after turn-end reconciliation: it renders at the tail on every request of later turns until the next `write_todos`. Measure with a two-turn luna session, or change what a fully terminal plan renders.
+- [x] 1.4 Decide the carrier-less plan after turn-end reconciliation: it renders at the tail on every request of later turns until the next `write_todos`. Measure with a two-turn luna session, or change what a fully terminal plan renders.
+  Measured 2026-11-30 (three-turn luna session, resumed between turns): reconciliation fires only when a turn ends with pending items (0 of 11 single-turn prog-bench sessions). The tail plan lasted one request, because the model rewrote the plan at once. Its cost was routing, not content: a changing system block with sealed history makes `cache_boundary` drop the request's cache identity, and Smith's ChatGPT adapter keyed `prompt_cache_key` by that identity, so the request went to another server (57K re-sent). Smith now keys by the session id. Kept as is; the Anthropic side of the boundary rule is a separate question.
 
 ## 2. Provider-calibrated estimates
 - [x] 2.1 Add a bounded calibration scale to `RunPlanner` and a sizer wrapper that scales observed fragments during planning. Correction budgets keep the raw sizer.

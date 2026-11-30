@@ -21,7 +21,7 @@ completed_at:
 
 ## 4. Verification
 - [x] 4.1 `cargo test` for the touched crates; clippy with `-D warnings`.
-- [ ] 4.2 Smith build against the local runtime; Smith fixture regeneration for the new event field; Smith tests.
+- [x] 4.2 Smith build against the local runtime; Smith fixture regeneration for the new event field; Smith tests. Smith needs `request_divergence: None` in its exhaustive event sample (`smith-runtime/src/client.rs`); headless fixtures are unchanged (the fake provider has no cache support, so no predecessor is recorded); 3,417 passed, 0 failed.
 - [ ] 4.3 Short luna canary with `attribute.py`: the diagnostic's breaks match the provider-observed misses.
 
 ## Implementation findings
