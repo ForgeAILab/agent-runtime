@@ -59,19 +59,3 @@ provider wire output, canonical cache metrics, or checkpoint revisions.
 - **WHEN** a fragment ID at the break fails the safe-identifier projection
 - **THEN** the report omits that ID and keeps the change kind, the fragment
   kinds, and the counts
-
-### Requirement: Budget rescue evicts to the compaction target
-
-Conversation-group eviction SHALL continue until the request fits the
-compaction target (the low watermark, or the input budget when that is lower)
-when the structural compaction stages leave a request over its input budget.
-
-#### Scenario: Structural stages are exhausted under a cap
-
-- **GIVEN** a session whose eligible tool results are all already bounded and
-  whose request exceeds the input budget
-- **WHEN** the runtime compacts for the budget
-- **THEN** conversation groups are evicted until the request fits the low
-  watermark
-- **AND** the next request that adds less than the gap between the low
-  watermark and the input budget is not compacted

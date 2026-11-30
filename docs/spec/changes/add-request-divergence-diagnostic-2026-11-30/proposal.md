@@ -1,9 +1,9 @@
 ---
 created_at: 2026-11-30T09:36:21Z
-updated_at: 2026-11-30T09:37:03Z
+updated_at: 2026-11-30T21:56:23Z
 ---
 
-# Proposal: Report where each request diverges from the last, and rescue to the low watermark
+# Proposal: Report where each request diverges from the last
 
 ## Why
 
@@ -21,11 +21,6 @@ evidence the runtime does not emit.
 2. **Nothing checks that a session's requests stay append-only.** Every
    regression found so far (the todo plan ahead of history, per-request
    recompaction) was found by a paid benchmark run.
-3. **The compaction rescue stops at the budget.** When the structural stages
-   cannot reach the low watermark, `compact_for_budget` evicts conversation
-   groups only until the request fits `input_budget`. Under a 32K cap the
-   rescues reclaimed 1.2K and 1.4K, so the budget was crossed again three
-   requests later, and each crossing was a full cache miss.
 
 ## What Changes
 
@@ -46,16 +41,22 @@ evidence the runtime does not emit.
   asserts that each request appends to the previous one, except where a
   compaction or an activation is expected to break the prefix, and that the
   diagnostic names those breaks.
-- When the structural stages leave a request over `input_budget`,
-  conversation-group eviction targets the compaction target (the low
-  watermark, or the input budget when that is lower) instead of the input
-  budget.
+
+## Not in scope
+
+- Repeated compaction under small caps. When the structural stages cannot
+  reach the low watermark, `compact_for_budget` evicts conversation groups
+  only until the request fits `input_budget`, so the budget is crossed again a
+  few requests later and each crossing is a cache miss. An earlier draft of
+  this change evicted to the low watermark instead; the owner declined it
+  before release (2026-11-30) because retained history matters more to model
+  quality than those misses cost. The rescue keeps its v0.13.0 behaviour.
 
 ## Impact
 
 - Affected spec: `context-management`.
 - Affected code: `agent-runtime-core` (`event.rs`), `agent-runtime-context`
-  (`cache.rs` or a new divergence module, `compaction.rs`), `agent-runtime`
+  (`cache.rs`, `fragment.rs`, `plan.rs`), `agent-runtime`
   (`agent/planning.rs`, `agent/driver/provider.rs`), `agent-runtime-testkit`
   (event schema conformance).
 - Breaking: new public fields on `RuntimeEvent::CachePlanChanged`
@@ -70,6 +71,3 @@ evidence the runtime does not emit.
   separate field; Anthropic folds system messages into `system`). The
   diagnostic and the test cover the canonical request; adapter wire order is
   out of scope.
-- The rescue evicts more history once the structural stages are exhausted.
-  That is the low watermark's purpose; it only applies when the request is
-  already over budget after bounding every eligible tool result.

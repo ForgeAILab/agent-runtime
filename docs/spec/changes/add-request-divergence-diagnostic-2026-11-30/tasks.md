@@ -1,7 +1,7 @@
 ---
 created_at: 2026-11-30T09:37:03Z
-updated_at: 2026-11-30T10:37:30Z
-completed_at:
+updated_at: 2026-11-30T21:56:23Z
+completed_at: 2026-11-30T21:56:23Z
 ---
 
 # Tasks
@@ -15,14 +15,13 @@ completed_at:
 - [x] 2.1 Fake-provider session test: several tool-loop requests with `write_todos` revisions and a large tool output; assert every request reports `appended` except the expected breaks, and that those breaks name the right fragment kind.
 - [x] 2.2 Same session under a cap that forces one compaction: assert one `changed` divergence at the bounded tool result, then `appended` again on the following requests (memo replay).
 
-## 3. Compaction rescue target
-- [x] 3.1 `compact_for_budget`: conversation-group eviction targets the compaction target instead of `input_budget`.
-- [x] 3.2 Unit test: with every tool result already bounded, the rescue reaches the low watermark, and a following small append does not compact again.
+## 3. Compaction rescue target (dropped)
+- [x] 3.1 Dropped before release (2026-11-30): the owner declined evicting history beyond the input budget, because retained context matters more to model quality than the repeated compactions cost. The low-watermark rescue and its unit test were reverted; the rescue keeps its v0.13.0 behaviour.
 
 ## 4. Verification
 - [x] 4.1 `cargo test` for the touched crates; clippy with `-D warnings`.
 - [x] 4.2 Smith build against the local runtime; Smith fixture regeneration for the new event field; Smith tests. Smith needs `request_divergence: None` in its exhaustive event sample (`smith-runtime/src/client.rs`); Smith's `SmithEventKind::CachePlanChanged` must also declare `request_divergence` (its serde projection drops undeclared fields); with it, 5 headless fixtures regenerate (goal mode shows `changed` at `harness:persistent-goal`). 3,417 passed, 0 failed before the projection change.
-- [x] 4.3 Short luna canary with `attribute.py`: the diagnostic's breaks match the provider-observed misses. 32K file-suffix (2026-11-30): every compaction break reported as `changed` at the first segment the compaction rewrote (a history message or a tool result); two provider misses on requests reported `appended` (server-side); the rescue reached the low watermark once and nothing compacted after it. Details in the Smith harbor report `canaries-cache-fix.md`.
+- [x] 4.3 Short luna canary with `attribute.py`: the diagnostic's breaks match the provider-observed misses. 32K file-suffix (2026-11-30): every compaction break reported as `changed` at the first segment the compaction rewrote (a history message or a tool result); two provider misses on requests reported `appended` (server-side); that canary ran the dropped low-watermark rescue (task 3), which fired once. Details in the Smith harbor report `canaries-cache-fix.md`.
 
 ## Implementation findings
 
