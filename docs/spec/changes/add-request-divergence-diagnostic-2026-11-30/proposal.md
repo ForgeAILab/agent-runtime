@@ -58,10 +58,14 @@ evidence the runtime does not emit.
   (`cache.rs` or a new divergence module, `compaction.rs`), `agent-runtime`
   (`agent/planning.rs`, `agent/driver/provider.rs`), `agent-runtime-testkit`
   (event schema conformance).
-- Breaking: a new field on a public event variant. Ships as 0.14.0, batched
-  with any other runtime change from the same measurement round.
+- Breaking: new public fields on `RuntimeEvent::CachePlanChanged`
+  (`request_divergence`), `PlanSegment` and `SegmentFingerprint` (`wire_hash`).
+  Ships as 0.14.0, batched with any other runtime change from the same
+  measurement round.
 - No change to cache identity, plan fingerprints, provider wire output,
-  canonical cache metrics, or checkpoint revisions. Nothing new is persisted.
+  canonical cache metrics, or checkpoint revisions. `wire_hash` is serialized
+  in the persisted previous-cache record (optional; records from older
+  runtimes load without it and older runtimes ignore it).
 - Plan-segment order is not provider wire order (ChatGPT sends tools in a
   separate field; Anthropic folds system messages into `system`). The
   diagnostic and the test cover the canonical request; adapter wire order is
