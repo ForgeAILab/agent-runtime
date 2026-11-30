@@ -18,4 +18,4 @@
 ## 4. Verification
 - [x] 4.1 `cargo test` for `agent-runtime-context` and `agent-runtime`; clippy.
 - [x] 4.2 Smith build against the local runtime; Smith runtime tests.
-- [x] 4.3 Short luna canaries instead of a full prog-bench rerun (owner's call). Results in `/Volumes/Data/smith-harbor/reports/prog-bench-2026-11-29/canaries-cache-fix.md`: under a 64K cap, compactions 59 -> 1 with no history evicted (after the id-keying fix); the tail plan regressed partial reuse; the append-only prototype reached a 95.1% hit rate with 104K uncached, against 977K for the base binary.
+- [x] 4.3 Short luna canaries instead of a full prog-bench rerun (owner's call). Results in `/Volumes/Data/smith-harbor/reports/prog-bench-2026-11-29/canaries-cache-fix.md`. Under a 64K cap: compactions fell from 59 to 1, with no history evicted after the id-keying fix. The tail plan regressed partial reuse. The carried plan (5ca9634) reached a 95.1% hit rate with 0 of 52 requests lagging and 103K uncached, against 977K for the base binary.
