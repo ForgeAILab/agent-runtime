@@ -7,7 +7,7 @@ completed_at:
 # Tasks
 
 ## 1. Request divergence diagnostic
-- [ ] 1.1 Add the divergence type (change kind, shared-prefix segments and tokens, predecessor segment count, fragment kind, optional safe fragment ID) and a pure function computing it from two ordered segment lists. Unit tests: appended, changed, removed, inserted, empty predecessor.
+- [ ] 1.1 Add the divergence type (change kind, shared-prefix segments and tokens, predecessor segment count, and per side of the break an optional fragment kind and optional safe fragment ID) and a pure function computing it from two ordered segment lists. Unit tests: appended, changed, removed, inserted, moved, empty predecessor.
 - [ ] 1.2 Add optional `request_divergence` to `RuntimeEvent::CachePlanChanged` (serde default, skipped when absent). Update the event schema conformance in the testkit.
 - [ ] 1.3 Compute it at both `CachePlanChanged` emission sites against the last provider-committed plan, or the restored previous cache plan after a resume. Keep it out of fingerprints, cache identity, persisted state, and checkpoint revisions.
 

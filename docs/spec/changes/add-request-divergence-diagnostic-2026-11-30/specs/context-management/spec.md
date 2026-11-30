@@ -8,10 +8,15 @@ every plan segment in plan-segment order regardless of cache class. The
 predecessor SHALL be the last plan that crossed the provider boundary, or the
 restored previous cache plan after a resume. The report SHALL carry the change
 kind, the shared-prefix segment count and estimated tokens, the predecessor's
-segment count, the first divergent fragment's kind, and its ID when the ID
-passes the safe-identifier projection used for `first_changed_fragment`. The
-report MUST NOT change cache identity, plan fingerprints, provider wire output,
-canonical cache metrics, or checkpoint revisions.
+segment count, and, for each side of the break, the fragment kind when known
+and the ID when it passes the safe-identifier projection used for
+`first_changed_fragment`. The change kind SHALL be `appended` when the request
+starts with every predecessor segment unchanged and in order; otherwise, at the
+first differing position, `changed` when both sides have the same ID,
+`removed` when the predecessor's ID is absent from the request, `inserted`
+when the request's ID is absent from the predecessor, and `moved` when both IDs
+occur elsewhere. The report MUST NOT change cache identity, plan fingerprints,
+provider wire output, canonical cache metrics, or checkpoint revisions.
 
 #### Scenario: A tool loop request appends to the previous one
 
@@ -27,7 +32,7 @@ canonical cache metrics, or checkpoint revisions.
   previous request sent in full
 - **WHEN** the runtime plans and sends it
 - **THEN** the divergence change kind is `changed`
-- **AND** the first divergent fragment kind is `tool_result`
+- **AND** both sides of the break have fragment kind `tool_result`
 - **AND** the shared prefix ends before that tool result
 
 #### Scenario: A tail fragment precedes new history
@@ -35,13 +40,13 @@ canonical cache metrics, or checkpoint revisions.
 - **GIVEN** a previous request that ended with a tail-lane fragment
 - **WHEN** the next request appends history ahead of that fragment
 - **THEN** the shared prefix ends at that fragment's position
-- **AND** the first divergent fragment kind is that fragment's kind
+- **AND** the predecessor side of the break has that fragment's kind
 
 #### Scenario: An activation adds a tool schema
 
 - **WHEN** a request advertises a tool the previous request did not
 - **THEN** the divergence change kind is `inserted`
-- **AND** the first divergent fragment kind is `tool_schema`
+- **AND** the request side of the break has fragment kind `tool_schema`
 
 #### Scenario: No predecessor
 
@@ -51,10 +56,9 @@ canonical cache metrics, or checkpoint revisions.
 
 #### Scenario: The divergent fragment ID is unsafe for telemetry
 
-- **WHEN** the first divergent fragment's ID fails the safe-identifier
-  projection
-- **THEN** the report omits the ID and keeps the change kind, the fragment
-  kind, and the counts
+- **WHEN** a fragment ID at the break fails the safe-identifier projection
+- **THEN** the report omits that ID and keeps the change kind, the fragment
+  kinds, and the counts
 
 ### Requirement: Budget rescue evicts to the compaction target
 

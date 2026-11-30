@@ -33,9 +33,12 @@ evidence the runtime does not emit.
   where this request first differs from the previous provider request of the
   session, over every plan segment in plan-segment order regardless of cache
   class. It carries the change kind (`appended`, `changed`, `removed`,
-  `inserted`), the shared-prefix segment count and estimated tokens, the
-  previous request's segment count, the kind of the first divergent fragment,
-  and its ID when the ID passes the existing safe-identifier projection. The
+  `inserted`, `moved`), the shared-prefix segment count and estimated tokens,
+  the previous request's segment count, and for both sides of the break the
+  fragment kind and the ID when it passes the existing safe-identifier
+  projection. Both sides are needed: a tool appended to the tool list breaks
+  at the first history segment, and a tail notice breaks where new history is
+  inserted ahead of it. The
   predecessor is the last plan that crossed the provider boundary; after a
   resume, the restored previous cache plan. It is diagnostic only.
 - A deterministic test drives a multi-request session through the testkit
