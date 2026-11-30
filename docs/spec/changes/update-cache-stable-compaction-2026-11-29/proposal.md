@@ -29,9 +29,18 @@ causes, all in this runtime.
 
 ## What Changes
 
-- The todo plan is contributed as `Continuation` content in
-  `ContextLane::TailContext`, after the conversation. Its rendering is
-  unchanged.
+- The todo plan is carried by the `write_todos` result that produced it,
+  which already holds the whole plan in the append-only conversation. A
+  fragment can name its carrier (`ContextFragment::carried_by`: fragment id
+  and content fingerprint). While the planner finds that carrier with that
+  content, it omits the fragment and keeps the carrier from compaction for
+  that plan. When the result is gone (summarized away, or bounded by an
+  earlier compaction), the plan is contributed as `Continuation` content in
+  `ContextLane::TailContext`, after the conversation.
+  A tail plan on every request was measured first: on gpt-5.6-luna, 23 of 55
+  requests carrying it reused only part of the previous prompt, against 6 of
+  589 with the plan at the front, while Smith's budget notice in the same
+  lane caused none. The cause is server-side and unidentified.
 - `RunPlanner` calibrates its sizer from provider-reported input. After an
   attempt whose request matches its plan, the ratio of reported input
   (uncached + cached + cache write) to the raw estimate becomes the scale for
@@ -53,7 +62,7 @@ causes, all in this runtime.
 ## Impact
 
 - Affected spec: `context-management`.
-- Affected code: `agent-runtime-context` (`compaction.rs`),
+- Affected code: `agent-runtime-context` (`compaction.rs`, `fragment.rs`),
   `agent-runtime` (`agent/planning.rs`, `agent/driver/provider.rs`,
   `harness/todos.rs`).
 - No checkpoint or wire revision changes. Calibration and compaction memo are

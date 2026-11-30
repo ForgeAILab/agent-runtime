@@ -3,7 +3,7 @@
 ## 1. Todo plan placement
 - [x] 1.1 Contribute `harness:todo-plan` as `Continuation` in `ContextLane::TailContext`.
 - [x] 1.2 Test that a revision leaves the history prefix of the rendered request unchanged.
-- [ ] 1.3 Replace the tail plan with the append-only form (prototype on branch `prototype-append-only-todo`, 9b445b0) once the owner approves it, plus a fallback keyed on what is actually sent. On ChatGPT the tail plan made 23 of 55 requests lag; the prototype made none.
+- [x] 1.3 Carry the plan by its `write_todos` result: `ContextFragment::carried_by`, an omit-and-pin pass in `RunPlanner`, the contributor names its carrier; the tail placement remains as the fallback. Tests: carried plan omitted with its carrier kept from compaction (fails without the pin), changed carrier falls back to the tail.
 
 ## 2. Provider-calibrated estimates
 - [x] 2.1 Add a bounded calibration scale to `RunPlanner` and a sizer wrapper that scales observed fragments during planning. Correction budgets keep the raw sizer.

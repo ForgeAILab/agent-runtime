@@ -2,9 +2,27 @@
 
 ### Requirement: Volatile harness state trails the conversation
 
-The runtime SHALL contribute harness state that changes during a turn, such as
-the todo plan, after the conversation history, so that a revision does not
-change the provider-visible request ahead of history.
+The runtime SHALL NOT repeat harness state that changes during a turn, such as
+the todo plan, while the request sends the history entry that already carries
+it unchanged, and SHALL keep that entry from compaction for that request.
+Otherwise the runtime SHALL contribute the state after the conversation
+history. A revision SHALL NOT change the provider-visible request ahead of
+history.
+
+#### Scenario: A plan carried by its tool result is not repeated
+
+- **GIVEN** a session whose `write_todos` result for the current plan revision
+  is in the request
+- **WHEN** the runtime plans the next provider request
+- **THEN** the request carries the plan only through that tool result
+- **AND** compaction neither bounds nor evicts that result or its call
+
+#### Scenario: A plan whose result is gone trails the conversation
+
+- **GIVEN** a session whose current plan revision's `write_todos` result was
+  summarized away, or was bounded by an earlier compaction
+- **WHEN** the runtime plans the next provider request
+- **THEN** the plan is rendered after the conversation history
 
 #### Scenario: A todo revision preserves the history prefix
 
@@ -12,14 +30,15 @@ change the provider-visible request ahead of history.
 - **WHEN** `write_todos` changes the plan between two provider requests
 - **THEN** both requests render identical content through the end of the
   earlier request's conversation history
-- **AND** the plan is rendered after the conversation history
 
 ### Requirement: Provider-calibrated input estimates
 
-A session planner SHALL scale its estimated input sizes by the ratio between
-provider-reported input tokens and its own uncalibrated estimate for the last
-attempt whose request matched its plan, so that budget and compaction decisions
-track the provider's real counts. The scale SHALL include a safety margin
+A session planner SHALL scale the estimated size of each fragment that was in
+the last attempt whose request matched its plan, up to the size it had then,
+by the ratio between provider-reported input tokens and the planner's own
+uncalibrated estimate for that attempt, so that budget and compaction decisions
+track the provider's real counts. New content and growth SHALL keep the
+uncalibrated estimate. The scale SHALL include a safety margin
 toward overestimation and SHALL be bounded. Attempts with too few reported or
 estimated tokens, with no reported input, or whose request diverged from its
 plan SHALL NOT change the scale.

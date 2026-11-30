@@ -10,6 +10,7 @@ use agent_runtime_context::{
     CacheClass, ContextFragment, ContextLane, ContextPosition, FragmentContent, FragmentKind,
     FragmentSource, Sensitivity,
 };
+use agent_runtime_core::content::{ContentPart, Message, Role};
 use agent_runtime_core::error::RuntimeError;
 use agent_runtime_core::event::{PlanItemProjection, PlanItemStatus, PlanSensitivity};
 use agent_runtime_core::store::SessionStateSensitivity;
@@ -377,6 +378,28 @@ impl ToolOutputProcessor for TodoComponent {
     }
 }
 
+/// The canonical history index of the successful `write_todos` result that
+/// produced `revision`, if history still holds it.
+fn carrier_index(history: &[Message], revision: u64) -> Option<usize> {
+    history.iter().rposition(|message| {
+        message.role == Role::Tool
+            && message.content.iter().any(|part| {
+                let ContentPart::ToolResult(block) = part else {
+                    return false;
+                };
+                block.name == WRITE_TODOS_TOOL_NAME
+                    && !block.is_error
+                    && block.content.iter().any(|content| {
+                        content
+                            .as_text()
+                            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                            .and_then(|value| value.get("revision").and_then(Value::as_u64))
+                            == Some(revision)
+                    })
+            })
+    })
+}
+
 #[async_trait]
 impl ContextContributor for TodoComponent {
     fn descriptor(&self) -> ComponentDescriptor {
@@ -406,10 +429,14 @@ impl ContextContributor for TodoComponent {
             PlanSensitivity::Public => Sensitivity::Public,
             PlanSensitivity::Sensitive => Sensitivity::Sensitive,
         };
-        // The plan trails the conversation: it changes during a turn, and a
-        // changing fragment ahead of history would rewrite the provider
-        // prefix of every later message on each revision.
-        let fragment = ContextFragment::new(
+        // The write_todos result that produced this revision already shows
+        // the model the whole plan, in the append-only conversation. While
+        // the request sends that result unchanged, the planner omits this
+        // fragment; otherwise (summarized away, or bounded by an earlier
+        // compaction) the plan trails the conversation instead. A changing
+        // fragment ahead of history would rewrite the provider prefix of every
+        // later message on each revision.
+        let mut fragment = ContextFragment::new(
             "harness:todo-plan",
             FragmentKind::Continuation,
             FragmentSource::Host,
@@ -419,6 +446,12 @@ impl ContextContributor for TodoComponent {
         .with_position(ContextPosition::new(ContextLane::TailContext, 10_000))
         .with_cache_class(CacheClass::NoCache)
         .with_sensitivity(sensitivity);
+        if let Some(index) = carrier_index(&view.history, state.revision) {
+            fragment = fragment.carried_by(
+                format!("history:{index}"),
+                FragmentContent::Message(view.history[index].clone()).fingerprint(),
+            );
+        }
         Ok(ContextPatch::new(vec![fragment]))
     }
 }
@@ -552,6 +585,68 @@ mod tests {
             panic!("expected todo text fragment");
         };
         assert!(text.contains("Implement the change"));
+    }
+
+    #[tokio::test]
+    async fn the_plan_names_the_result_that_carries_its_revision() {
+        let component = TodoComponent::public();
+        let state = TodoState::new(2, items()).unwrap();
+        let persisted = component.state_patch(&state).unwrap().into_state();
+        let result = |revision: u64, is_error: bool| {
+            let mut value = serde_json::to_value(&state).unwrap();
+            value["revision"] = json!(revision);
+            Message::tool_result(
+                ToolOutcome {
+                    is_error,
+                    ..ToolOutcome::json(value)
+                }
+                .into_result_block(
+                    ToolCallId::new("c"),
+                    WRITE_TODOS_TOOL_NAME,
+                    10_000,
+                ),
+            )
+        };
+        let contribute = |history: Vec<Message>| {
+            let persisted = persisted.clone();
+            let component = component.clone();
+            async move {
+                let mut fragments = component
+                    .contribute(&ContextView {
+                        session: SessionId::new("s"),
+                        turn: TurnId::new("t"),
+                        history: Arc::from(history),
+                        activation: Fingerprint::of("activation"),
+                        state: Some(persisted),
+                    })
+                    .await
+                    .unwrap()
+                    .fragments;
+                assert_eq!(fragments.len(), 1, "the plan is always contributed");
+                fragments.remove(0).carried_by
+            }
+        };
+
+        let carrying = vec![
+            Message::user("work"),
+            result(2, false),
+            Message::user("more"),
+        ];
+        let carrier = contribute(carrying.clone())
+            .await
+            .expect("revision 2 is carried");
+        assert_eq!(carrier.fragment.as_str(), "history:1");
+        assert_eq!(
+            carrier.content,
+            FragmentContent::Message(carrying[1].clone()).fingerprint()
+        );
+        for history in [
+            vec![Message::user("work"), result(1, false)],
+            vec![Message::user("work"), result(2, true)],
+            vec![Message::user("work")],
+        ] {
+            assert_eq!(contribute(history).await, None);
+        }
     }
 
     #[tokio::test]

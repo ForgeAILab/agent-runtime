@@ -283,6 +283,14 @@ pub enum FragmentContent {
 }
 
 impl FragmentContent {
+    /// A fingerprint of exactly what [`text_for_sizing`](Self::text_for_sizing)
+    /// covers. Unlike [`ContextFragment::content_hash`] it ignores placement
+    /// and cache class, so a contributor can name a history message's content
+    /// before the planner classifies it.
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::of(self.text_for_sizing())
+    }
+
     /// The text this content contributes, for estimation and hashing.
     ///
     /// This walks **every** content-bearing part, including reasoning, tool
@@ -383,6 +391,25 @@ pub struct ContextFragment {
     /// A contributor-supplied token hint, used only when no sizer is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_hint: Option<u32>,
+    /// Another fragment that already carries this content to the model. The
+    /// planner omits this fragment while the carrier is sent unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_by: Option<Carrier>,
+}
+
+/// A fragment whose exact content already shows the model what another
+/// fragment says, such as the tool result that produced a harness state.
+///
+/// While the carrier is in the plan with this content, the carried fragment is
+/// omitted and the carrier is kept from compaction for that plan. When the
+/// carrier is absent (summarized away, evicted, or never present) or its content
+/// differs (bounded by an earlier compaction), the carried fragment is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carrier {
+    /// The carrying fragment's id.
+    pub fragment: FragmentId,
+    /// [`FragmentContent::fingerprint`] of the carrying fragment's content.
+    pub content: Fingerprint,
 }
 
 #[derive(Deserialize)]
@@ -406,6 +433,8 @@ struct ContextFragmentWire {
     cache_class: CacheClass,
     #[serde(default)]
     token_hint: Option<u32>,
+    #[serde(default)]
+    carried_by: Option<Carrier>,
 }
 
 impl<'de> Deserialize<'de> for ContextFragment {
@@ -431,6 +460,7 @@ impl<'de> Deserialize<'de> for ContextFragment {
             sensitivity: wire.sensitivity,
             cache_class: wire.cache_class,
             token_hint: wire.token_hint,
+            carried_by: wire.carried_by,
         })
     }
 }
@@ -460,7 +490,17 @@ impl ContextFragment {
             sensitivity: Sensitivity::Internal,
             cache_class: CacheClass::Stable,
             token_hint: None,
+            carried_by: None,
         }
+    }
+
+    /// Omits this fragment while `fragment` is sent with exactly `content`.
+    pub fn carried_by(mut self, fragment: impl Into<String>, content: Fingerprint) -> Self {
+        self.carried_by = Some(Carrier {
+            fragment: FragmentId::new(fragment),
+            content,
+        });
+        self
     }
 
     /// Marks the fragment droppable by compaction.

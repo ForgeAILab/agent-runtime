@@ -29,7 +29,8 @@ use agent_runtime_context::compaction::{
 };
 use agent_runtime_context::fragment::{
     CacheClass, ContextFragment, ContextLane, ContextPosition, ConversationGroupId,
-    FragmentContent, FragmentId, FragmentKind, FragmentSource, Sensitivity, ToolExchange,
+    FragmentContent, FragmentId, FragmentKind, FragmentSource, Requirement, Sensitivity,
+    ToolExchange,
 };
 use agent_runtime_context::plan::{ContextPlan, PlanInputs};
 use agent_runtime_context::planner::{Compactor, ContextPlanner};
@@ -117,6 +118,42 @@ impl RunRevisions {
             scoped_view: empty.clone(),
             activation: empty.clone(),
             harness_pipeline: empty,
+        }
+    }
+}
+
+/// Omits every fragment whose carrier is in `fragments` with the content it
+/// names, and pins that carrier for this plan so neither replay nor
+/// compaction can bound or evict it. A carried fragment whose carrier is
+/// missing or changed stays in the plan.
+fn apply_carriers(fragments: &mut Vec<ContextFragment>) {
+    let wanted: BTreeSet<&FragmentId> = fragments
+        .iter()
+        .filter_map(|fragment| fragment.carried_by.as_ref())
+        .map(|carrier| &carrier.fragment)
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let present: BTreeMap<FragmentId, Fingerprint> = fragments
+        .iter()
+        .filter(|fragment| wanted.contains(&fragment.id))
+        .map(|fragment| (fragment.id.clone(), fragment.content.fingerprint()))
+        .collect();
+    let mut pinned = BTreeSet::new();
+    fragments.retain(|fragment| {
+        let Some(carrier) = &fragment.carried_by else {
+            return true;
+        };
+        let carried = present.get(&carrier.fragment) == Some(&carrier.content);
+        if carried {
+            pinned.insert(carrier.fragment.clone());
+        }
+        !carried
+    });
+    for fragment in fragments.iter_mut() {
+        if pinned.contains(&fragment.id) {
+            fragment.requirement = Requirement::Required;
         }
     }
 }
@@ -728,7 +765,7 @@ impl RunPlanner {
         revisions: &RunRevisions,
         activation: &[ActivatedCapability],
     ) -> Result<PlannedTurn, ContextError> {
-        let fragments = self.fragments(
+        let mut fragments = self.fragments(
             system_prompt,
             history,
             history_index_offset,
@@ -736,6 +773,7 @@ impl RunPlanner {
             contributed,
             active_turn_start,
         );
+        apply_carriers(&mut fragments);
 
         // Replay the committed compaction before the budget check. Judging the
         // uncompacted history again would re-run compaction from scratch and
@@ -1517,6 +1555,138 @@ mod tests {
                 .expect("todo message")
                 .joined_text()
                 .contains("revision=\"2\"")
+        );
+    }
+
+    /// A tool loop whose first exchange wrote revision 1 of a large plan.
+    fn planned_loop(steps: usize) -> Vec<Message> {
+        let mut history = tool_loop(steps);
+        let call_id = ToolCallId::new("call-plan");
+        history.insert(
+            1,
+            Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                id: call_id.clone(),
+                name: "write_todos".into(),
+                arguments: serde_json::json!({"items": []}),
+            })]),
+        );
+        history.insert(
+            2,
+            Message::tool_result(ToolResultBlock {
+                call_id,
+                name: "write_todos".into(),
+                content: vec![ContentPart::text(format!(
+                    r#"{{"revision":1,"items":"{}"}}"#,
+                    "p".repeat(2_900)
+                ))],
+                is_error: false,
+            }),
+        );
+        history
+    }
+
+    fn carried_plan(carrier: &str, content: Fingerprint) -> ContextFragment {
+        ContextFragment::new(
+            "harness:todo-plan",
+            FragmentKind::Continuation,
+            FragmentSource::Host,
+            RegistryRevision::new("todo-plan-1"),
+            FragmentContent::Text("<todo_plan revision=\"1\">".into()),
+        )
+        .with_position(ContextPosition::new(ContextLane::TailContext, 10_000))
+        .with_cache_class(CacheClass::NoCache)
+        .carried_by(carrier, content)
+    }
+
+    fn plan_with(planner: &RunPlanner, history: &[Message], plan: ContextFragment) -> PlannedTurn {
+        planner
+            .plan_activated_turn_from(
+                Some("system"),
+                history,
+                &[],
+                &[plan],
+                0,
+                planner.revisions(),
+                &[],
+            )
+            .expect("the loop fits after compaction")
+    }
+
+    fn sends_plan(turn: &PlannedTurn) -> bool {
+        turn.plan
+            .segments()
+            .iter()
+            .any(|segment| segment.fragment.as_str() == "harness:todo-plan")
+    }
+
+    /// Requirement "Volatile harness state trails the conversation".
+    #[test]
+    fn a_carried_plan_is_omitted_and_its_carrier_is_kept_from_compaction() {
+        let history = planned_loop(10);
+        let carrier = FragmentContent::Message(history[2].clone()).fingerprint();
+
+        // Not carried: compaction bounds the large plan result and the plan
+        // trails the conversation instead.
+        let uncarried = plan_with(
+            &compacting_planner(),
+            &history,
+            carried_plan("history:99", carrier.clone()),
+        );
+        let bounded = &uncarried.plan.compaction_outcome().bounded;
+        assert!(
+            bounded.iter().any(|id| id.as_str() == "history:2"),
+            "precondition: compaction would bound the plan result; bounded {bounded:?}"
+        );
+        assert!(sends_plan(&uncarried));
+
+        // Carried: the result is sent whole, so the plan is not repeated.
+        let carried = plan_with(
+            &compacting_planner(),
+            &history,
+            carried_plan("history:2", carrier),
+        );
+        let outcome = carried.plan.compaction_outcome();
+        assert!(!outcome.is_noop(), "the loop still needs compaction");
+        for id in ["history:1", "history:2"] {
+            assert!(
+                !outcome.bounded.iter().any(|bounded| bounded.as_str() == id)
+                    && !outcome.evicted.iter().any(|evicted| evicted.as_str() == id),
+                "{id} carries the plan"
+            );
+        }
+        assert!(!sends_plan(&carried));
+        assert!(
+            carried
+                .plan
+                .messages()
+                .iter()
+                .any(|message| message.content.iter().any(|part| matches!(
+                    part,
+                    ContentPart::ToolResult(block) if block.content.iter().any(|content| content
+                        .as_text()
+                        .is_some_and(|text| text.contains(&"p".repeat(2_900))))
+                )))
+        );
+    }
+
+    /// Requirement "Volatile harness state trails the conversation".
+    #[test]
+    fn a_plan_whose_carrier_changed_trails_the_conversation() {
+        let history = planned_loop(2);
+        let stale = FragmentContent::Text("bounded".into()).fingerprint();
+        let turn = plan_with(
+            &planner(100_000),
+            &history,
+            carried_plan("history:2", stale),
+        );
+        assert!(sends_plan(&turn));
+        assert!(
+            turn.plan
+                .messages()
+                .last()
+                .expect("plan message")
+                .joined_text()
+                .contains("<todo_plan")
         );
     }
 

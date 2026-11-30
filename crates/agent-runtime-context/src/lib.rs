@@ -44,7 +44,7 @@ pub use compaction::{
     SummaryProvenance, SummaryProvenanceError, validate_compacted,
 };
 pub use fragment::{
-    CacheClass, ContextFragment, ContextLane, ContextPosition, ConversationGroupId,
+    CacheClass, Carrier, ContextFragment, ContextLane, ContextPosition, ConversationGroupId,
     FragmentContent, FragmentId, FragmentKind, FragmentSource, Requirement, Sensitivity,
     ToolExchange,
 };
