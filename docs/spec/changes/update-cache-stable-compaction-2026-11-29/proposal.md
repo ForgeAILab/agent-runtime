@@ -68,7 +68,11 @@ causes, all in this runtime.
 - No checkpoint or wire revision changes. Calibration and compaction memo are
   session-memory state. A resumed session starts uncalibrated with no memo,
   so its first compaction is fresh.
-- On Anthropic, the adapter still folds every system-role message into the
-  top-level `system` field, so the tail todo plan is no better placed there
-  than before. Emitting mid-conversation system messages there is a separate
-  change.
+- On Anthropic, the adapter folds every system-role message into the
+  top-level `system` field. A carried plan sends nothing extra there; only the
+  tail fallback is hoisted ahead of history. Emitting mid-conversation system
+  messages there is a separate change.
+- Turn-end reconciliation (unfinished items cancelled, revision bumped) leaves
+  no `write_todos` result to carry the new revision, so later turns send the
+  tail fallback until the model writes the plan again. That multi-turn case is
+  unmeasured.

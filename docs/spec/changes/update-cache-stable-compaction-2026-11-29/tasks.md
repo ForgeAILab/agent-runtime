@@ -5,6 +5,8 @@
 - [x] 1.2 Test that a revision leaves the history prefix of the rendered request unchanged.
 - [x] 1.3 Carry the plan by its `write_todos` result: `ContextFragment::carried_by`, an omit-and-pin pass in `RunPlanner`, the contributor names its carrier; the tail placement remains as the fallback. Tests: carried plan omitted with its carrier kept from compaction (fails without the pin), changed carrier falls back to the tail.
 
+- [ ] 1.4 Decide the carrier-less plan after turn-end reconciliation: it renders at the tail on every request of later turns until the next `write_todos`. Measure with a two-turn luna session, or change what a fully terminal plan renders.
+
 ## 2. Provider-calibrated estimates
 - [x] 2.1 Add a bounded calibration scale to `RunPlanner` and a sizer wrapper that scales observed fragments during planning. Correction budgets keep the raw sizer.
 - [x] 2.2 Observe provider-reported input after each attempt whose request matches its plan.
