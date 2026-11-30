@@ -22,7 +22,7 @@ completed_at:
 ## 4. Verification
 - [x] 4.1 `cargo test` for the touched crates; clippy with `-D warnings`.
 - [x] 4.2 Smith build against the local runtime; Smith fixture regeneration for the new event field; Smith tests. Smith needs `request_divergence: None` in its exhaustive event sample (`smith-runtime/src/client.rs`); headless fixtures are unchanged (the fake provider has no cache support, so no predecessor is recorded); 3,417 passed, 0 failed.
-- [ ] 4.3 Short luna canary with `attribute.py`: the diagnostic's breaks match the provider-observed misses.
+- [x] 4.3 Short luna canary with `attribute.py`: the diagnostic's breaks match the provider-observed misses. 32K file-suffix (2026-11-30): every compaction break reported as `changed` at the newly bounded tool result; two provider misses on requests reported `appended` (server-side); the rescue reached the low watermark once and nothing compacted after it. Details in the Smith harbor report `canaries-cache-fix.md`.
 
 ## Implementation findings
 
