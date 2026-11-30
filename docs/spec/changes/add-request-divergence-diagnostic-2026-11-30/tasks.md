@@ -1,6 +1,6 @@
 ---
 created_at: 2026-11-30T09:37:03Z
-updated_at: 2026-11-30T10:18:45Z
+updated_at: 2026-11-30T10:37:30Z
 completed_at:
 ---
 
@@ -12,41 +12,56 @@ completed_at:
 - [x] 1.3 Compute it at both `CachePlanChanged` emission sites against the last provider-committed plan, or the restored previous cache plan after a resume. Keep it out of fingerprints, cache identity, persisted state, and checkpoint revisions.
 
 ## 2. Append-only regression test
-- [ ] 2.1 Fake-provider session test: several tool-loop requests with `write_todos` revisions and a large tool output; assert every request reports `appended` except the expected breaks, and that those breaks name the right fragment kind.
-- [ ] 2.2 Same session under a cap that forces one compaction: assert one `changed` divergence at the bounded tool result, then `appended` again on the following requests (memo replay).
+- [x] 2.1 Fake-provider session test: several tool-loop requests with `write_todos` revisions and a large tool output; assert every request reports `appended` except the expected breaks, and that those breaks name the right fragment kind.
+- [x] 2.2 Same session under a cap that forces one compaction: assert one `changed` divergence at the bounded tool result, then `appended` again on the following requests (memo replay).
 
 ## 3. Compaction rescue target
 - [x] 3.1 `compact_for_budget`: conversation-group eviction targets the compaction target instead of `input_budget`.
 - [x] 3.2 Unit test: with every tool result already bounded, the rescue reaches the low watermark, and a following small append does not compact again.
 
 ## 4. Verification
-- [ ] 4.1 `cargo test` for the touched crates; clippy with `-D warnings`.
+- [x] 4.1 `cargo test` for the touched crates; clippy with `-D warnings`.
 - [ ] 4.2 Smith build against the local runtime; Smith fixture regeneration for the new event field; Smith tests.
 - [ ] 4.3 Short luna canary with `attribute.py`: the diagnostic's breaks match the provider-observed misses.
 
 ## Implementation findings
 
-Tasks 2.1 and 2.2 remain unchecked: the real fake-provider loop exposes an
-existing non-content change before the expected compaction break.
-`RunPlanner::fragments` changes an exchange's conversation group when it ages
-out of the two most recent exchanges. `ContextFragment::content_hash` includes
-that group. Five tool steps therefore report history hash changes even without
-compaction, and an earlier assistant-history change can precede the bounded
-tool result. The integration tests verify those diagnostics rather than
-altering fingerprints, which this change explicitly prohibits. Establishing
-the strict append-only invariant requires a separately authorized identity
-change.
+The diagnostic now compares fragment IDs and a separate `wire_hash`: the
+`FragmentContent::fingerprint()` plus kind for non-message content, where kind
+determines rendering. It excludes identity, placement, revision, cache class,
+conversation group, and pairing metadata. `content_hash` and all existing
+fingerprint calculations remain unchanged. Older saved cache segments omit
+`wire_hash` and fall back to `content_hash`. Because `Fingerprint` has no
+`Default`, legacy `PlanSegment` deserialization uses a local serde default
+function returning the empty-content fingerprint.
 
-The configured TMPDIR exists but sandbox file creation there is denied.
-Verification uses this worktree's `target/runtime-tests` on the Data volume.
+Task 2.1: cap 10,000, six requests, four todo revisions, a large tool result,
+no tool activation or compaction. Request 1 has no predecessor; requests 2–6
+all report `appended` (previous kind absent, current kind `history`). Exchange
+aging therefore no longer creates diagnostic breaks.
 
-Task 4.1 remains unchecked because the full verification is not green:
-`journal::engine::tests::pinned_writer_commits_write_no_pin_bytes_as_history_grows`
-fails its post-release collection assertion at
-`crates/agent-runtime-core/src/journal/engine/tests.rs:362`, including isolated
-retries. No journal implementation or test changes are included.
+Task 2.2: cap 900, exactly one compaction. Request 1 has no predecessor;
+requests 2–4 report `appended` (absent → `history`); request 5 reports `changed`
+at `history:4` (`tool_result` → `tool_result`); request 6 reports `appended`
+(absent → `history`). Provider requests 5 and 6 contain identical bounded
+results, verifying memo replay.
 
-Final verification: context/core/testkit 1,067 passed, 1 failed, 0 ignored;
-runtime 673 passed, 0 failed, 0 ignored; workspace clippy with warnings denied
-exited successfully. All nine added tests pass. Logs are retained under
-`target/request-divergence-verification/`.
+Fingerprint audit: `ContextPlan::fingerprint`, `cache::local_key`, and
+`CachePlan::fingerprint` hash explicit fields and exclude `wire_hash`.
+Planner cache-identity projections and runtime manifest projections still use
+`content_hash`; protected request digests serialize `ProviderRequest`, which
+contains no segments. Regression tests vary only `wire_hash` and confirm
+unchanged plan/cache fingerprints, local keys, and stable-prefix reuse.
+No state/checkpoint revision constants were changed.
+
+Verification uses `target/runtime-tests` as TMPDIR and four Cargo build jobs.
+Final verification: context/core/testkit 1,071 passed and one testkit doctest
+failed with E0460 (dependency metadata replaced during concurrent Cargo builds).
+The isolated `cargo test -p agent-runtime-testkit --doc` retry passed that one
+doctest: 1,072 distinct tests passed overall, zero unresolved failures, zero
+ignored. The environment-sensitive pinned-writer test passed in this run.
+Runtime: 673 passed, zero failed, zero ignored. Workspace clippy with warnings
+denied passed after removing an unnecessary clone in the new legacy test;
+that test also passed its targeted rerun. Formatting and strict spec validation
+passed. Logs are retained under `target/request-divergence-verification/`.
+Tasks 4.2 and 4.3 remain outside this runtime-only follow-up.

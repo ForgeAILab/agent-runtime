@@ -321,20 +321,19 @@ async fn request_divergence_exposes_exchange_group_hash_changes() {
     use agent_runtime_core::event::RequestChangeKind;
     let (reports, compactions) = divergence_loop(10_000).await;
     assert_eq!(compactions, 0);
-    let reports: Vec<_> = reports.into_iter().skip(1).flatten().collect();
-    for report in &reports[..2] {
-        assert_eq!(report.change_kind, RequestChangeKind::Appended);
-        assert!(report.shared_prefix_segments > 0);
+    for (index, report) in reports.iter().enumerate().skip(1) {
+        let report = report
+            .as_ref()
+            .expect("every subsequent request has a predecessor");
+        eprintln!("request {}: {report:?}", index + 1);
+        assert_eq!(
+            report.change_kind,
+            RequestChangeKind::Appended,
+            "request {} broke the provider prefix: {report:?}",
+            index + 1
+        );
+        assert_eq!(report.shared_prefix_segments, report.previous_segment_count);
         assert!(report.shared_prefix_tokens > 0);
-    }
-    for (report, id) in reports[2..]
-        .iter()
-        .zip(["history:1", "history:3", "history:5"])
-    {
-        assert_eq!(report.change_kind, RequestChangeKind::Changed);
-        assert_eq!(report.previous_fragment_kind.as_deref(), Some("history"));
-        assert_eq!(report.current_fragment_kind.as_deref(), Some("history"));
-        assert_eq!(report.current_fragment_id.as_deref(), Some(id));
     }
 }
 
@@ -343,17 +342,40 @@ async fn compaction_divergence_reports_the_first_changed_segment() {
     use agent_runtime_core::event::RequestChangeKind;
     let (reports, compactions) = divergence_loop(900).await;
     assert_eq!(compactions, 1, "{reports:?}");
-    let reports: Vec<_> = reports.into_iter().skip(1).flatten().collect();
-    assert!(
-        reports
-            .iter()
-            .any(|r| r.change_kind == RequestChangeKind::Changed)
-    );
-    for report in reports
-        .iter()
-        .filter(|r| r.change_kind == RequestChangeKind::Changed)
-    {
-        assert_eq!(report.previous_fragment_id, report.current_fragment_id);
-        assert_eq!(report.previous_fragment_kind, report.current_fragment_kind);
+    let mut changes = 0;
+    for (index, report) in reports.iter().enumerate().skip(1) {
+        let report = report
+            .as_ref()
+            .expect("every subsequent request has a predecessor");
+        eprintln!("request {}: {report:?}", index + 1);
+        if report.change_kind == RequestChangeKind::Changed {
+            changes += 1;
+            assert_eq!(
+                report.previous_fragment_kind.as_deref(),
+                Some("tool_result"),
+                "{report:?}"
+            );
+            assert_eq!(
+                report.current_fragment_kind.as_deref(),
+                Some("tool_result"),
+                "{report:?}"
+            );
+            assert_eq!(report.previous_fragment_id, report.current_fragment_id);
+            assert!(
+                index + 1 < reports.len(),
+                "must observe memo replay after compaction"
+            );
+        } else {
+            assert_eq!(
+                report.change_kind,
+                RequestChangeKind::Appended,
+                "request {} broke the provider prefix: {report:?}",
+                index + 1
+            );
+        }
     }
+    assert_eq!(
+        changes, 1,
+        "exactly one bounded tool-result change: {reports:?}"
+    );
 }

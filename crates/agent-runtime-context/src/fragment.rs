@@ -578,6 +578,18 @@ impl ContextFragment {
         self.requirement == Requirement::Required
     }
 
+    /// Diagnostic-only hash of content sent to the provider and, for non-message
+    /// content, the kind that determines its rendered role. Excludes identity,
+    /// placement, revision, cache class, conversation group, and pairing metadata.
+    pub fn wire_hash(&self) -> Fingerprint {
+        let mut hasher = FingerprintHasher::new();
+        hasher.nested(&self.content.fingerprint());
+        if !matches!(self.content, FragmentContent::Message(_)) {
+            hasher.pair("kind", self.kind.as_str());
+        }
+        hasher.finish()
+    }
+
     /// The content hash recorded in manifests and used for cache-prefix
     /// comparison. Covers identity, kind, revision, cache class, and content —
     /// everything that would change the bytes on the wire.

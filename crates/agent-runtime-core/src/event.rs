@@ -931,10 +931,15 @@ pub enum ChildRecoveryState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestChangeKind {
+    /// Every predecessor segment remains an unchanged prefix.
     Appended,
+    /// The same segment ID has different content at the break.
     Changed,
+    /// The predecessor segment ID is absent from the current request.
     Removed,
+    /// The current segment ID is absent from the predecessor.
     Inserted,
+    /// Both segment IDs remain, but their order differs.
     Moved,
 }
 
@@ -942,17 +947,24 @@ pub enum RequestChangeKind {
 /// Fragment IDs are projected through the runtime's safe-identifier filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestDivergence {
+    /// Relationship at the first differing position.
     pub change_kind: RequestChangeKind,
+    /// Number of unchanged leading segments.
     pub shared_prefix_segments: usize,
     /// Estimated tokens in the predecessor's shared segments.
     pub shared_prefix_tokens: u32,
+    /// Total segments in the predecessor request.
     pub previous_segment_count: usize,
+    /// Predecessor kind at the break, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_fragment_kind: Option<String>,
+    /// Safe predecessor fragment ID at the break, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_fragment_id: Option<String>,
+    /// Current kind at the break, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_fragment_kind: Option<String>,
+    /// Safe current fragment ID at the break, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_fragment_id: Option<String>,
 }

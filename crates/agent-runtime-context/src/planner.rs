@@ -561,6 +561,7 @@ impl<'a> ContextPlanner<'a> {
                 fragment: fragment.id.clone(),
                 kind: fragment.kind,
                 content_hash: fragment.content_hash(),
+                wire_hash: fragment.wire_hash(),
                 tokens: self.sizer.size_fragment(fragment),
                 sensitivity: fragment.sensitivity,
                 cache_class: fragment.cache_class,

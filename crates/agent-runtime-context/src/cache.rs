@@ -54,6 +54,9 @@ pub struct SegmentFingerprint {
     pub cache_class: CacheClass,
     /// The originating fragment's content hash.
     pub content_hash: Fingerprint,
+    /// Diagnostic-only provider-content hash; absent in older saved plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_hash: Option<Fingerprint>,
     /// The tokens this segment was sized at.
     pub tokens: u32,
 }
@@ -64,6 +67,7 @@ impl From<&PlanSegment> for SegmentFingerprint {
             fragment: segment.fragment.clone(),
             cache_class: segment.cache_class,
             content_hash: segment.content_hash.clone(),
+            wire_hash: Some(segment.wire_hash.clone()),
             tokens: segment.tokens,
         }
     }
@@ -79,7 +83,13 @@ pub fn request_divergence(
     let shared = previous
         .iter()
         .zip(current)
-        .take_while(|(a, b)| a.fragment == b.fragment && a.content_hash == b.content_hash)
+        .take_while(|(a, b)| {
+            a.fragment == b.fragment
+                && a.wire_hash.as_ref().map_or_else(
+                    || a.content_hash == b.content_hash,
+                    |hash| hash == &b.wire_hash,
+                )
+        })
         .count();
     let before = previous.get(shared);
     let after = current.get(shared);
@@ -664,6 +674,7 @@ mod tests {
             fragment: FragmentId::new(id),
             kind,
             content_hash: Fingerprint::of(hash_seed),
+            wire_hash: Fingerprint::of(hash_seed),
             tokens,
             sensitivity: Sensitivity::Internal,
             cache_class,
@@ -672,6 +683,46 @@ mod tests {
 
     fn full_capability() -> ProviderCacheCapability {
         ProviderCacheCapability::full(RegistryRevision::new("cache-1"), "test-provider")
+    }
+
+    #[test]
+    fn wire_hash_is_excluded_from_cache_identity_and_metrics() {
+        let segments = vec![segment(
+            "sys",
+            FragmentKind::SystemInstruction,
+            CacheClass::Stable,
+            "one",
+            3,
+        )];
+        let before = CachePlan::build(
+            Fingerprint::of("profile"),
+            &segments,
+            None,
+            &full_capability(),
+        );
+        let mut changed = segments;
+        changed[0].wire_hash = Fingerprint::of("diagnostic only");
+        let after = CachePlan::build(
+            Fingerprint::of("profile"),
+            &changed,
+            Some(&before),
+            &full_capability(),
+        );
+        let baseline = CachePlan::build(
+            Fingerprint::of("profile"),
+            &changed,
+            None,
+            &full_capability(),
+        );
+        assert_eq!(before.fingerprint(), baseline.fingerprint());
+        assert_eq!(
+            before.local_compiled_context_key,
+            after.local_compiled_context_key
+        );
+        assert_eq!(
+            after.preserved_prefix_len,
+            before.declared_stable_prefix_len
+        );
     }
 
     #[test]
@@ -1610,6 +1661,7 @@ mod divergence_tests {
             fragment: FragmentId::new(id),
             kind: FragmentKind::ToolResult,
             content_hash: Fingerprint::of(id),
+            wire_hash: Fingerprint::of(id),
             tokens: 7,
             sensitivity: Sensitivity::Public,
             cache_class: CacheClass::NoCache,
@@ -1642,7 +1694,7 @@ mod divergence_tests {
     }
 
     #[test]
-    fn changed_uses_content_hash_but_ignores_tokens_and_cache_class() {
+    fn changed_uses_wire_hash_but_ignores_tokens_and_cache_class() {
         let previous = vec![SegmentFingerprint::from(&segment("a"))];
         let mut current = vec![segment("a")];
         current[0].tokens = 99;
@@ -1651,7 +1703,7 @@ mod divergence_tests {
             request_divergence(&previous, &current).change_kind,
             RequestChangeKind::Appended
         );
-        current[0].content_hash = Fingerprint::of("changed");
+        current[0].wire_hash = Fingerprint::of("changed");
         let report = request_divergence(&previous, &current);
         assert_eq!(report.change_kind, RequestChangeKind::Changed);
         assert_eq!(
@@ -1660,6 +1712,58 @@ mod divergence_tests {
         );
         assert_eq!(report.current_fragment_kind.as_deref(), Some("tool_result"));
         assert_eq!(report.shared_prefix_tokens, 0);
+    }
+
+    #[test]
+    fn legacy_predecessor_falls_back_to_content_hash() {
+        let current = segment("a");
+        let mut value = serde_json::to_value(SegmentFingerprint::from(&current)).unwrap();
+        value.as_object_mut().unwrap().remove("wire_hash");
+        let previous: SegmentFingerprint = serde_json::from_value(value).unwrap();
+        assert!(previous.wire_hash.is_none());
+        assert_eq!(
+            request_divergence(
+                std::slice::from_ref(&previous),
+                std::slice::from_ref(&current)
+            )
+            .change_kind,
+            RequestChangeKind::Appended
+        );
+        let mut changed = current;
+        changed.content_hash = Fingerprint::of("changed");
+        assert_eq!(
+            request_divergence(&[previous], &[changed]).change_kind,
+            RequestChangeKind::Changed
+        );
+    }
+
+    #[test]
+    fn conversation_group_change_alone_is_appended() {
+        use crate::fragment::{
+            ContextFragment, ConversationGroupId, FragmentContent, FragmentSource,
+        };
+        let before = ContextFragment::new(
+            "a",
+            FragmentKind::History,
+            FragmentSource::Host,
+            RegistryRevision::new("r1"),
+            FragmentContent::Message(agent_runtime_core::content::Message::user("hello")),
+        )
+        .in_conversation_group(ConversationGroupId::new("recent"));
+        let mut after = before.clone();
+        after.conversation_group = Some(ConversationGroupId::new("older"));
+        assert_ne!(before.content_hash(), after.content_hash());
+        assert_eq!(before.wire_hash(), after.wire_hash());
+        let mut old = segment("a");
+        old.content_hash = before.content_hash();
+        old.wire_hash = before.wire_hash();
+        let mut new = old.clone();
+        new.content_hash = after.content_hash();
+        new.wire_hash = after.wire_hash();
+        assert_eq!(
+            request_divergence(&[SegmentFingerprint::from(&old)], &[new]).change_kind,
+            RequestChangeKind::Appended
+        );
     }
 
     #[test]

@@ -39,12 +39,19 @@ pub struct PlanSegment {
     pub kind: FragmentKind,
     /// The fragment's content hash.
     pub content_hash: Fingerprint,
+    /// Diagnostic-only hash of provider content, excluding planning metadata.
+    #[serde(default = "legacy_wire_hash")]
+    pub wire_hash: Fingerprint,
     /// The tokens this fragment was sized at.
     pub tokens: u32,
     /// The fragment's sensitivity classification.
     pub sensitivity: Sensitivity,
     /// The fragment's cache classification.
     pub cache_class: CacheClass,
+}
+
+fn legacy_wire_hash() -> Fingerprint {
+    Fingerprint::of([])
 }
 
 /// Extra named revisions folded into a plan's fingerprint by a later stage —
@@ -357,6 +364,7 @@ mod tests {
             fragment: FragmentId::new(id),
             kind: FragmentKind::SystemInstruction,
             content_hash: Fingerprint::of(hash_seed),
+            wire_hash: Fingerprint::of(hash_seed),
             tokens: 3,
             sensitivity: Sensitivity::Internal,
             cache_class: CacheClass::Stable,
@@ -380,6 +388,27 @@ mod tests {
             Fingerprint::of("profile"),
         );
         assert_eq!(plan_a.fingerprint(), plan_b.fingerprint());
+    }
+
+    #[test]
+    fn wire_hash_is_excluded_from_plan_fingerprint_and_legacy_plans_load() {
+        let plan = ContextPlan::new(
+            vec![Message::system("hi")],
+            Vec::new(),
+            vec![sample_segment("sys", "one")],
+            sample_budget(),
+            Fingerprint::of("profile"),
+        );
+        let mut changed = plan.clone();
+        changed.segments[0].wire_hash = Fingerprint::of("diagnostic only");
+        assert_eq!(plan.fingerprint(), changed.fingerprint());
+        let mut value = serde_json::to_value(&plan).unwrap();
+        value["segments"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("wire_hash");
+        let restored: ContextPlan = serde_json::from_value(value).unwrap();
+        assert_eq!(plan.fingerprint(), restored.fingerprint());
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub fn conformance_segment(
         fragment: FragmentId::new(id),
         kind,
         content_hash: Fingerprint::of(hash_seed),
+        wire_hash: Fingerprint::of(hash_seed),
         tokens,
         sensitivity: Sensitivity::Internal,
         cache_class,
