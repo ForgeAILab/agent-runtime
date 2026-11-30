@@ -7,6 +7,34 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-30
+
+### Breaking
+
+- `PlanSegment` has a new public field, `wire_hash: Fingerprint`, and
+  `SegmentFingerprint` has `wire_hash: Option<Fingerprint>`. Struct literals
+  must set them. Saved plans and cache records without the field still load
+  (`content_hash` stands in for it).
+- `RuntimeEvent::CachePlanChanged` has a new field, `request_divergence`.
+  Exhaustive patterns and struct literals must name it.
+
+### Added
+
+- `RuntimeEvent::CachePlanChanged::request_divergence:
+  Option<RequestDivergence>`: where this provider request first differs from
+  the previous provider request of the session, over every plan segment
+  regardless of cache class. It carries a `RequestChangeKind` (`appended`,
+  `changed`, `removed`, `inserted`, `moved`), the shared-prefix segment count
+  and estimated tokens, the previous request's segment count, and the fragment
+  kind and safe fragment ID on both sides of the break. After a resume the
+  predecessor is the restored previous cache plan. It is diagnostic only: it
+  does not enter fingerprints, cache identity, or checkpoint revisions, and the
+  field is omitted when absent.
+- `cache::request_divergence(previous, current)` and
+  `ContextFragment::wire_hash()` in `agent-runtime-context`. The wire hash
+  covers the content sent to the provider and excludes identity, placement,
+  revision, cache class, conversation group, and pairing metadata.
+
 ## [0.13.0] - 2026-11-29
 
 ### Breaking
