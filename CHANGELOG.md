@@ -7,6 +7,45 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-29
+
+### Breaking
+
+- `ContextFragment` has a new public field, `carried_by: Option<Carrier>`.
+  Struct literals must set it; `ContextFragment::new` sets it to `None`. Its
+  wire form skips the field when it is `None`, so checkpoints and journals are
+  unchanged.
+
+### Added
+
+- `Carrier` (a fragment id and a content `Fingerprint`), the builder
+  `ContextFragment::carried_by(fragment, content)`, and
+  `FragmentContent::fingerprint`. While a plan sends a fragment's carrier with
+  that content, `RunPlanner` omits the carried fragment and makes the carrier
+  `Required` for that plan.
+- `CompactionMemo` in `agent-runtime-context` (`record`, `replay`, `len`,
+  `is_empty`).
+
+### Changed
+
+- `harness:todo-plan` is carried by the `write_todos` result for its revision,
+  so a plan update no longer rewrites the request ahead of the conversation.
+  When no such result is sent unchanged (bounded or evicted by compaction, or
+  a revision from turn-end reconciliation), the plan is contributed as
+  `Continuation` content in `ContextLane::TailContext`, after the conversation,
+  instead of in the `Memory` lane ahead of it.
+- `RunPlanner` calibrates its sizer from provider-reported input. After an
+  attempt whose request matches its plan, recurring fragments are scaled by
+  reported input over the raw estimate (5% margin, clamped), up to each
+  fragment's earlier size. New fragments keep the raw estimate and correction
+  budgets keep the raw sizer. Small or unreported counts leave the calibration
+  unchanged.
+- `RunPlanner` replays the last committed plan's compaction decisions before
+  the budget check and compacts on top only when the replayed set is still over
+  budget. Replayed decisions emit no `context_compacted` event. A replay that
+  fails compaction validation falls back to a fresh compaction. Calibration and
+  the memo are session-memory state: a resumed session starts with neither.
+
 ## [0.12.2] - 2026-11-29
 
 ### Added
