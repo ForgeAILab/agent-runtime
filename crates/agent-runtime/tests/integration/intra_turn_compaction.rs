@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use agent_runtime::context::{CompactionPolicy, ContextPolicy, StructuralCompactor};
@@ -201,5 +202,158 @@ async fn single_turn_multi_step_loop_compacts_under_tight_budget_without_mutatin
             *text, expected,
             "canonical reasoning for step {step} must remain unmutated"
         );
+    }
+}
+
+async fn divergence_loop(
+    input_cap: u32,
+) -> (
+    Vec<Option<agent_runtime_core::event::RequestDivergence>>,
+    usize,
+) {
+    use agent_runtime::harness::{TodoComponent, WriteTodosTool};
+    let calls = [
+        (
+            "write_todos",
+            json!({"items":[{"id":"a","text":"inspect","status":"in_progress"}]}),
+        ),
+        ("verbose_read", json!({"step":0})),
+        (
+            "write_todos",
+            json!({"items":[{"id":"a","text":"inspect","status":"completed"}]}),
+        ),
+        ("write_todos", json!({"items":[]})),
+        ("write_todos", json!({"items":[]})),
+    ];
+    let mut streams: Vec<_> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            let mut events = tool_call_fragments(0, &format!("call-{i}"), name, &args.to_string());
+            events.push(ProviderStreamEvent::Finish {
+                reason: FinishReason::ToolCalls,
+            });
+            ScriptedStream::new(events)
+        })
+        .collect();
+    streams.push(ScriptedStream::new(vec![ProviderStreamEvent::Finish {
+        reason: FinishReason::Stop,
+    }]));
+    let provider = Arc::new(FakeProvider::new(
+        "fake",
+        Capabilities::basic_streaming(),
+        streams,
+    ));
+    let todos = Arc::new(TodoComponent::public());
+    let runtime = RuntimeBuilder::new(ModelId::new("fake"))
+        .model_profile(ResolvedModelProfile::explicit(
+            "fake",
+            ModelId::new("fake"),
+            ModelLimits::new(input_cap + 200, input_cap + 200, 200),
+        ))
+        .context_policy(ContextPolicy::new(RegistryRevision::new("ctx-1"), 200, 0))
+        .compactor(StructuralCompactor::new(CompactionPolicy::new(
+            RegistryRevision::new("compact-1"),
+            input_cap,
+            input_cap / 2,
+        )))
+        .provider(provider.clone())
+        .approval(Arc::new(AllowAll))
+        .tool(Arc::new(VerboseReadTool))
+        .tool(Arc::new(WriteTodosTool::new()))
+        .context_contributor(todos.clone())
+        .tool_output_processor(todos)
+        .system_prompt("Inspect the modules.")
+        .build()
+        .unwrap();
+    let session = runtime.start_session(StartSession::new()).await.unwrap();
+    let mut events = session.subscribe();
+    session.run(UserInput::text("inspect")).await.unwrap();
+    let mut reports = Vec::new();
+    let mut revisions = 0;
+    let mut compactions = 0;
+    while let Some(event) = events.next().await {
+        match event.payload {
+            RuntimeEvent::CachePlanChanged {
+                request_divergence, ..
+            } => reports.push(request_divergence),
+            RuntimeEvent::PlanUpdated { .. } => revisions += 1,
+            RuntimeEvent::ContextCompacted { .. } => compactions += 1,
+            RuntimeEvent::TurnCompleted { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(revisions, 4);
+    assert!(
+        serde_json::to_string(&session.snapshot().history)
+            .unwrap()
+            .contains(&"x".repeat(2_000))
+    );
+    if compactions > 0 {
+        let requests = provider.requests();
+        let bounded: Vec<_> = requests
+            .iter()
+            .map(|request| {
+                request
+                    .messages
+                    .iter()
+                    .flat_map(|message| &message.content)
+                    .find_map(|part| {
+                        let ContentPart::ToolResult(result) = part else {
+                            return None;
+                        };
+                        let text = serde_json::to_string(&result.content).unwrap();
+                        text.contains("[truncated by compaction]").then_some(text)
+                    })
+            })
+            .collect();
+        assert!(bounded[bounded.len() - 2].is_some());
+        assert_eq!(bounded[bounded.len() - 2], bounded[bounded.len() - 1]);
+    }
+    assert_eq!(reports.len(), provider.requests().len());
+    assert_eq!(reports.len(), calls.len() + 1);
+    assert!(reports[0].is_none());
+    (reports, compactions)
+}
+
+#[tokio::test]
+async fn request_divergence_exposes_exchange_group_hash_changes() {
+    use agent_runtime_core::event::RequestChangeKind;
+    let (reports, compactions) = divergence_loop(10_000).await;
+    assert_eq!(compactions, 0);
+    let reports: Vec<_> = reports.into_iter().skip(1).flatten().collect();
+    for report in &reports[..2] {
+        assert_eq!(report.change_kind, RequestChangeKind::Appended);
+        assert!(report.shared_prefix_segments > 0);
+        assert!(report.shared_prefix_tokens > 0);
+    }
+    for (report, id) in reports[2..]
+        .iter()
+        .zip(["history:1", "history:3", "history:5"])
+    {
+        assert_eq!(report.change_kind, RequestChangeKind::Changed);
+        assert_eq!(report.previous_fragment_kind.as_deref(), Some("history"));
+        assert_eq!(report.current_fragment_kind.as_deref(), Some("history"));
+        assert_eq!(report.current_fragment_id.as_deref(), Some(id));
+    }
+}
+
+#[tokio::test]
+async fn compaction_divergence_reports_the_first_changed_segment() {
+    use agent_runtime_core::event::RequestChangeKind;
+    let (reports, compactions) = divergence_loop(900).await;
+    assert_eq!(compactions, 1, "{reports:?}");
+    let reports: Vec<_> = reports.into_iter().skip(1).flatten().collect();
+    assert!(
+        reports
+            .iter()
+            .any(|r| r.change_kind == RequestChangeKind::Changed)
+    );
+    for report in reports
+        .iter()
+        .filter(|r| r.change_kind == RequestChangeKind::Changed)
+    {
+        assert_eq!(report.previous_fragment_id, report.current_fragment_id);
+        assert_eq!(report.previous_fragment_kind, report.current_fragment_kind);
     }
 }

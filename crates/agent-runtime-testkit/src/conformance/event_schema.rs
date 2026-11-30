@@ -425,18 +425,34 @@ mod tests {
             &events[0].payload,
             RuntimeEvent::CachePlanChanged {
                 first_changed_fragment: None,
+                request_divergence: None,
                 ..
             }
         ));
         assert_eq!(serde_json::to_value(&events).unwrap(), expected);
         if let RuntimeEvent::CachePlanChanged {
             first_changed_fragment,
+            request_divergence,
             ..
         } = &mut events[0].payload
         {
             *first_changed_fragment = Some("instruction.one".into());
+            *request_divergence = Some(agent_runtime_core::event::RequestDivergence {
+                change_kind: agent_runtime_core::event::RequestChangeKind::Changed,
+                shared_prefix_segments: 1,
+                shared_prefix_tokens: 10,
+                previous_segment_count: 2,
+                previous_fragment_kind: Some("tool_result".into()),
+                previous_fragment_id: Some("history:1".into()),
+                current_fragment_kind: Some("tool_result".into()),
+                current_fragment_id: Some("history:1".into()),
+            });
         }
         let encoded = serde_json::to_value(&events).unwrap();
+        assert_eq!(
+            encoded[0]["payload"]["request_divergence"]["change_kind"],
+            "changed"
+        );
         assert_eq!(
             encoded[0]["payload"]["first_changed_fragment"],
             "instruction.one"

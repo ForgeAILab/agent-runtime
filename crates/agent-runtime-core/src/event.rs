@@ -927,6 +927,36 @@ pub enum ChildRecoveryState {
     Terminal,
 }
 
+/// How the first differing plan segment relates to its predecessor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestChangeKind {
+    Appended,
+    Changed,
+    Removed,
+    Inserted,
+    Moved,
+}
+
+/// Diagnostic comparison of consecutive provider requests in plan-segment order.
+/// Fragment IDs are projected through the runtime's safe-identifier filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestDivergence {
+    pub change_kind: RequestChangeKind,
+    pub shared_prefix_segments: usize,
+    /// Estimated tokens in the predecessor's shared segments.
+    pub shared_prefix_tokens: u32,
+    pub previous_segment_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_fragment_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_fragment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_fragment_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_fragment_id: Option<String>,
+}
+
 /// The semantic payload of a runtime event. This is the canonical vocabulary
 /// every consumer receives regardless of presentation layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1150,6 +1180,9 @@ pub enum RuntimeEvent {
         /// within 256 UTF-8 bytes; unsafe IDs are omitted, never truncated.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         first_changed_fragment: Option<String>,
+        /// First divergence from the previous provider-committed request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_divergence: Option<RequestDivergence>,
     },
     /// A context or output budget could not be satisfied.
     BudgetFailure {

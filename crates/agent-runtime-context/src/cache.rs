@@ -69,6 +69,47 @@ impl From<&PlanSegment> for SegmentFingerprint {
     }
 }
 
+/// Compares every ordered segment, independent of cache class or cache identity.
+/// Returned IDs are raw identities; event emitters must apply their safe-ID projection.
+pub fn request_divergence(
+    previous: &[SegmentFingerprint],
+    current: &[PlanSegment],
+) -> agent_runtime_core::event::RequestDivergence {
+    use agent_runtime_core::event::{RequestChangeKind, RequestDivergence};
+    let shared = previous
+        .iter()
+        .zip(current)
+        .take_while(|(a, b)| a.fragment == b.fragment && a.content_hash == b.content_hash)
+        .count();
+    let before = previous.get(shared);
+    let after = current.get(shared);
+    let change_kind = match (before, after) {
+        (None, _) => RequestChangeKind::Appended,
+        (Some(a), Some(b)) if a.fragment == b.fragment => RequestChangeKind::Changed,
+        (Some(a), _) if !current.iter().any(|b| b.fragment == a.fragment) => {
+            RequestChangeKind::Removed
+        }
+        (_, Some(b)) if !previous.iter().any(|a| a.fragment == b.fragment) => {
+            RequestChangeKind::Inserted
+        }
+        _ => RequestChangeKind::Moved,
+    };
+    RequestDivergence {
+        change_kind,
+        shared_prefix_segments: shared,
+        shared_prefix_tokens: previous[..shared]
+            .iter()
+            .fold(0u32, |sum, s| sum.saturating_add(s.tokens)),
+        previous_segment_count: previous.len(),
+        previous_fragment_kind: before
+            .and_then(|a| current.iter().find(|b| a.fragment == b.fragment))
+            .map(|s| s.kind.as_str().to_owned()),
+        previous_fragment_id: before.map(|s| s.fragment.to_string()),
+        current_fragment_kind: after.map(|s| s.kind.as_str().to_owned()),
+        current_fragment_id: after.map(|s| s.fragment.to_string()),
+    }
+}
+
 /// What a provider adapter can actually honor for each neutral
 /// [`CacheClass`]. Declared explicitly so an unsupported hint is observable
 /// rather than silently reported as a cache guarantee. `CacheClass::NoCache`
@@ -1555,5 +1596,113 @@ mod tests {
         let plan = CachePlan::build(identity, &current, Some(&prior), &capability);
         assert_eq!(plan.first_changed_fragment(), Some(&original[0].fragment));
         assert_eq!(plan.segments[0].fragment, original[0].fragment);
+    }
+}
+
+#[cfg(test)]
+mod divergence_tests {
+    use super::*;
+    use crate::fragment::{FragmentKind, Sensitivity};
+    use agent_runtime_core::event::RequestChangeKind;
+
+    fn segment(id: &str) -> PlanSegment {
+        PlanSegment {
+            fragment: FragmentId::new(id),
+            kind: FragmentKind::ToolResult,
+            content_hash: Fingerprint::of(id),
+            tokens: 7,
+            sensitivity: Sensitivity::Public,
+            cache_class: CacheClass::NoCache,
+        }
+    }
+
+    fn compare(
+        previous: &[&str],
+        current: &[&str],
+    ) -> agent_runtime_core::event::RequestDivergence {
+        request_divergence(
+            &previous
+                .iter()
+                .map(|id| SegmentFingerprint::from(&segment(id)))
+                .collect::<Vec<_>>(),
+            &current.iter().map(|id| segment(id)).collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn appended_includes_every_cache_class_and_identical_requests() {
+        for current in [vec!["a", "b"], vec!["a", "b", "c"]] {
+            let report = compare(&["a", "b"], &current);
+            assert_eq!(report.change_kind, RequestChangeKind::Appended);
+            assert_eq!(report.shared_prefix_segments, 2);
+            assert_eq!(report.shared_prefix_tokens, 14);
+            assert_eq!(report.previous_segment_count, 2);
+            assert_eq!(report.previous_fragment_id, None);
+        }
+    }
+
+    #[test]
+    fn changed_uses_content_hash_but_ignores_tokens_and_cache_class() {
+        let previous = vec![SegmentFingerprint::from(&segment("a"))];
+        let mut current = vec![segment("a")];
+        current[0].tokens = 99;
+        current[0].cache_class = CacheClass::Stable;
+        assert_eq!(
+            request_divergence(&previous, &current).change_kind,
+            RequestChangeKind::Appended
+        );
+        current[0].content_hash = Fingerprint::of("changed");
+        let report = request_divergence(&previous, &current);
+        assert_eq!(report.change_kind, RequestChangeKind::Changed);
+        assert_eq!(
+            report.previous_fragment_kind.as_deref(),
+            Some("tool_result")
+        );
+        assert_eq!(report.current_fragment_kind.as_deref(), Some("tool_result"));
+        assert_eq!(report.shared_prefix_tokens, 0);
+    }
+
+    #[test]
+    fn removed_takes_precedence_when_both_ids_are_new() {
+        let report = compare(&["a", "b"], &["a", "c"]);
+        assert_eq!(report.change_kind, RequestChangeKind::Removed);
+        assert_eq!(report.previous_fragment_kind, None);
+        assert_eq!(report.previous_fragment_id.as_deref(), Some("b"));
+        assert_eq!(
+            compare(&["a", "b"], &["a"]).change_kind,
+            RequestChangeKind::Removed
+        );
+    }
+
+    #[test]
+    fn inserted_before_a_tail_and_tool_activation() {
+        let report = compare(&["a", "tail"], &["a", "new", "tail"]);
+        assert_eq!(report.change_kind, RequestChangeKind::Inserted);
+        assert_eq!(report.previous_fragment_id.as_deref(), Some("tail"));
+        assert_eq!(report.current_fragment_id.as_deref(), Some("new"));
+        let previous = vec![SegmentFingerprint::from(&segment("history"))];
+        let mut schema = segment("tool");
+        schema.kind = FragmentKind::ToolSchema;
+        let report = request_divergence(&previous, &[schema, segment("history")]);
+        assert_eq!(report.change_kind, RequestChangeKind::Inserted);
+        assert_eq!(report.current_fragment_kind.as_deref(), Some("tool_schema"));
+    }
+
+    #[test]
+    fn moved_when_both_ids_remain() {
+        assert_eq!(
+            compare(&["a", "b"], &["b", "a"]).change_kind,
+            RequestChangeKind::Moved
+        );
+    }
+
+    #[test]
+    fn empty_predecessor_is_appended() {
+        for current in [vec![], vec!["a"]] {
+            let report = compare(&[], &current);
+            assert_eq!(report.change_kind, RequestChangeKind::Appended);
+            assert_eq!(report.shared_prefix_tokens, 0);
+            assert_eq!(report.previous_segment_count, 0);
+        }
     }
 }

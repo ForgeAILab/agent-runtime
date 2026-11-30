@@ -312,14 +312,13 @@ pub struct RunPlanner {
     cache_endpoint_identity: Option<CacheEndpointIdentity>,
     cache_session_partition: Option<Fingerprint>,
     hosted_tools: Option<Fingerprint>,
-    /// The previous turn's cache plan, so a stable prefix can be compared
-    /// across turns. Behind a lock because turns run serially but share the
-    /// planner.
+    /// The last provider-committed request's cache plan, also restored on resume.
+    /// Turns run serially but share the planner.
     previous_cache: Mutex<Option<std::sync::Arc<CommittedCachePlan>>>,
     input_cap: Option<u32>,
     /// The exact immutable plan that crossed the provider-start boundary for
-    /// the latest turn. It is retained only as a Runtime-owned maintenance
-    /// seam; callers cannot replace its identity or prompt contents.
+    /// the latest request, retained for diagnostics and Runtime-owned maintenance.
+    /// Callers cannot replace its identity or prompt contents.
     last_plan: Mutex<Option<ContextPlan>>,
     /// Compaction decisions behind the last provider-committed plan.
     compaction_memo: Mutex<std::sync::Arc<CompactionMemo>>,
@@ -535,6 +534,33 @@ impl RunPlanner {
             .lock()
             .expect("cache plan lock poisoned")
             .is_some()
+    }
+
+    pub(crate) fn request_divergence(
+        &self,
+        plan: &ContextPlan,
+    ) -> Option<agent_runtime_core::event::RequestDivergence> {
+        let previous = self
+            .previous_cache
+            .lock()
+            .expect("cache plan lock poisoned")
+            .clone()?;
+        let mut report = agent_runtime_context::cache::request_divergence(
+            &previous.plan.segments,
+            plan.segments(),
+        );
+        if let Some(previous_plan) = self
+            .last_plan
+            .lock()
+            .expect("last plan lock poisoned")
+            .as_ref()
+        {
+            report.previous_fragment_kind = previous_plan
+                .segments()
+                .get(report.shared_prefix_segments)
+                .map(|s| s.kind.as_str().to_owned());
+        }
+        Some(report)
     }
 
     /// Commits a cache plan only once its corresponding provider request has
@@ -2446,6 +2472,22 @@ mod tests {
         let fresh_plan = planner(8_000)
             .plan_turn(Some("stable-b"), &history(&["second"]), &[])
             .unwrap();
+        assert!(original.request_divergence(&first.plan).is_some());
+        assert!(
+            planner(8_000)
+                .request_divergence(&fresh_plan.plan)
+                .is_none()
+        );
+        let report = resumed.request_divergence(&resumed_plan.plan).unwrap();
+        assert_eq!(
+            report.change_kind,
+            agent_runtime_core::event::RequestChangeKind::Changed
+        );
+        assert_eq!(
+            report.previous_fragment_kind.as_deref(),
+            Some("system_instruction")
+        );
+        assert_eq!(report.previous_segment_count, first.plan.segments().len());
         assert_eq!(
             resumed_plan.plan.cache_plan().unwrap().preserved_prefix_len,
             0,

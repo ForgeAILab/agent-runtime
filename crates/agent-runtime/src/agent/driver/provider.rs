@@ -12,6 +12,14 @@ fn cache_fragment_diagnostic(id: Option<&str>) -> Option<String> {
     .map(str::to_owned)
 }
 
+fn project_request_divergence(
+    mut report: agent_runtime_core::event::RequestDivergence,
+) -> agent_runtime_core::event::RequestDivergence {
+    report.previous_fragment_id = cache_fragment_diagnostic(report.previous_fragment_id.as_deref());
+    report.current_fragment_id = cache_fragment_diagnostic(report.current_fragment_id.as_deref());
+    report
+}
+
 /// A pending coalesced `TextDelta` buffer, anchored to the clock instant its
 /// first byte since the last flush arrived (used to test the coalescing
 /// window).
@@ -693,6 +701,9 @@ impl Driver {
                             .provider_cache
                             .capability
                             .supports_stable,
+                        request_divergence: planner
+                            .request_divergence(plan)
+                            .map(project_request_divergence),
                         first_changed_fragment: cache_fragment_diagnostic(
                             cache_plan.first_changed_fragment().map(|id| id.as_str()),
                         ),
@@ -1839,12 +1850,31 @@ mod tests {
             "é",
             &"x".repeat(257),
         ] {
+            let report = project_request_divergence(agent_runtime_core::event::RequestDivergence {
+                change_kind: agent_runtime_core::event::RequestChangeKind::Changed,
+                shared_prefix_segments: 2,
+                shared_prefix_tokens: 10,
+                previous_segment_count: 3,
+                previous_fragment_kind: Some("tool_result".into()),
+                previous_fragment_id: Some(id.into()),
+                current_fragment_kind: Some("tool_result".into()),
+                current_fragment_id: Some(id.into()),
+            });
+            assert!(report.previous_fragment_id.is_none());
+            assert!(report.current_fragment_id.is_none());
+            assert_eq!(
+                report.previous_fragment_kind.as_deref(),
+                Some("tool_result")
+            );
+            assert_eq!(report.current_fragment_kind.as_deref(), Some("tool_result"));
+            assert_eq!(report.shared_prefix_tokens, 10);
             let event = RuntimeEvent::CachePlanChanged {
                 cache_plan: Fingerprint::of("plan"),
                 preserved_prefix_tokens: 0,
                 invalidated_prefix_tokens: 1,
                 provider_cache_supported: true,
                 first_changed_fragment: cache_fragment_diagnostic(Some(id)),
+                request_divergence: Some(report),
             };
             let encoded = serde_json::to_value(event).unwrap();
             assert!(encoded.get("first_changed_fragment").is_none());

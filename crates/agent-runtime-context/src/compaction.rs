@@ -1431,12 +1431,7 @@ impl StructuralCompactor {
         let target = self.policy.low_watermark.min(budget.input_budget);
         let (mut candidate, mut outcome) = run_structural_stages(fragments, size_of, target);
         if total_tokens_with(&candidate, size_of) > budget.input_budget {
-            stage_evict_conversation_groups(
-                &mut candidate,
-                size_of,
-                budget.input_budget,
-                &mut outcome,
-            );
+            stage_evict_conversation_groups(&mut candidate, size_of, target, &mut outcome);
         }
         validate_compacted(fragments, &candidate, &outcome)?;
         Ok(Some(CompactionResult {
@@ -2922,6 +2917,101 @@ mod tests {
             .plan(fragments)
             .expect("compact_with_sizer must size framing accurately and fit input_budget");
         assert!(plan.input_tokens() <= 250);
+        assert!(!plan.compaction_outcome().evicted.is_empty());
+    }
+
+    #[test]
+    fn rescue_of_already_bounded_results_reaches_low_watermark_and_leaves_append_headroom() {
+        let sizer = CharRatioSizer::default();
+        let profile = test_profile(300, 300, 50); // input_budget = 250
+        let ctx_policy = ContextPolicy::new(RegistryRevision::new("policy-1"), 50, 0);
+        let compaction_policy = CompactionPolicy::new(RegistryRevision::new("cp-1"), 200, 100);
+        let compactor = StructuralCompactor::new(compaction_policy);
+        let planner = ContextPlanner::new(&profile, &sizer, ctx_policy).with_compactor(&compactor);
+
+        let mut fragments = vec![
+            required_system("sys", "ok"),
+            ContextFragment::new(
+                "history:0",
+                FragmentKind::UserInput,
+                FragmentSource::History,
+                RegistryRevision::new("h0"),
+                FragmentContent::Message(Message::user("go")),
+            )
+            .with_position(crate::fragment::ContextPosition::new(
+                crate::fragment::ContextLane::Conversation,
+                0,
+            ))
+            .in_conversation_group(ConversationGroupId::new("turn:0")),
+        ];
+        for step in 0..15u64 {
+            let cid = ToolCallId::new(format!("f-{step}"));
+            let group = ConversationGroupId::new(format!("turn:0:exchange:{}", step * 2 + 1));
+            fragments.push(
+                ContextFragment::new(
+                    format!("history:{}", step * 2 + 1),
+                    FragmentKind::History,
+                    FragmentSource::History,
+                    RegistryRevision::new(format!("c{step}")),
+                    FragmentContent::Message(Message::assistant(vec![ContentPart::ToolCall(
+                        ToolCall {
+                            id: cid.clone(),
+                            name: "t".into(),
+                            arguments: serde_json::json!({}),
+                        },
+                    )])),
+                )
+                .optional()
+                .with_position(crate::fragment::ContextPosition::new(
+                    crate::fragment::ContextLane::Conversation,
+                    step * 2 + 1,
+                ))
+                .in_conversation_group(group.clone())
+                .paired_with(cid.clone()),
+            );
+            fragments.push(
+                ContextFragment::new(
+                    format!("history:{}", step * 2 + 2),
+                    FragmentKind::ToolResult,
+                    FragmentSource::Tool,
+                    RegistryRevision::new(format!("r{step}")),
+                    FragmentContent::Message(Message::tool_result(ToolResultBlock {
+                        call_id: cid.clone(),
+                        name: "t".into(),
+                        content: vec![ContentPart::text("ok")],
+                        is_error: false,
+                    })),
+                )
+                .optional()
+                .with_position(crate::fragment::ContextPosition::new(
+                    crate::fragment::ContextLane::Conversation,
+                    step * 2 + 2,
+                ))
+                .in_conversation_group(group)
+                .paired_with(cid),
+            );
+        }
+
+        assert!(total_tokens_with(&fragments, &fallback_token_estimate) < 250);
+        assert!(total_input_tokens(&fragments, &sizer) > 250);
+
+        let plan = planner
+            .plan(fragments.clone())
+            .expect("compact_with_sizer must size framing accurately and fit input_budget");
+        assert!(plan.input_tokens() <= 100);
+        assert!(plan.compaction_outcome().bounded.is_empty());
+        let retained: BTreeSet<_> = plan.segments().iter().map(|s| s.fragment.clone()).collect();
+        fragments.retain(|f| retained.contains(&f.id));
+        fragments.push(ContextFragment::new(
+            "append",
+            FragmentKind::UserInput,
+            FragmentSource::History,
+            RegistryRevision::new("append-1"),
+            FragmentContent::Message(Message::user("next")),
+        ));
+        let following = planner.plan(fragments).unwrap();
+        assert!(following.input_tokens() < 250);
+        assert!(following.compaction_outcome().is_noop());
         assert!(!plan.compaction_outcome().evicted.is_empty());
     }
 
