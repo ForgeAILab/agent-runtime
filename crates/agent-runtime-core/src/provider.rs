@@ -2599,6 +2599,29 @@ mod tests {
     }
 
     #[test]
+    fn trailing_system_placement_is_absent_from_records_until_declared() {
+        // A contract persisted before the field existed reads as hoisted, and
+        // a hoisted contract serializes exactly as it did then.
+        let legacy = serde_json::json!({
+            "behavior": {"explicit_breakpoint": {"max_breakpoints": 4}},
+            "retention": {"read_refreshes": false, "write_refreshes": false},
+            "evidence": {"stream": true, "resource_operations": false, "cache_scoped_errors": false}
+        });
+        let contract: ProviderCacheContract = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(contract.trailing_system, TrailingSystemPlacement::Hoisted);
+        assert_eq!(serde_json::to_value(&contract).unwrap(), legacy);
+
+        let in_place = ProviderCacheContract {
+            trailing_system: TrailingSystemPlacement::InPlace,
+            ..contract
+        };
+        let value = serde_json::to_value(&in_place).unwrap();
+        assert_eq!(value["trailing_system"], "in_place");
+        let back: ProviderCacheContract = serde_json::from_value(value).unwrap();
+        assert_eq!(back, in_place);
+    }
+
+    #[test]
     fn normalized_cache_contract_preserves_legacy_reporting_capability() {
         let mut capabilities = Capabilities {
             prompt_cache: PromptCacheControl::Implicit,
