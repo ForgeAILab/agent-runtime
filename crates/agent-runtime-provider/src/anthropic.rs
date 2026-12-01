@@ -21,11 +21,13 @@
 //! blocks without their integrity signature.
 //!
 //! System placement: a run of `Role::System` messages that closes the request
-//! after a user or tool-result message stays in place, merged into one
-//! mid-conversation `system` message on models that accept one and into
-//! `<system-reminder>` text blocks of that user message otherwise. Every other
-//! `Role::System` message is folded, in order, into the request's top-level
-//! `system` field. The cache contract declares this
+//! stays in place. After a user or tool-result message it becomes one
+//! mid-conversation `system` message on models that accept one, and
+//! `<system-reminder>` text blocks of that user message otherwise. After an
+//! assistant message it becomes a user message of `<system-reminder>` blocks,
+//! since current models reject a request that ends with an assistant message
+//! (prefill). Every other `Role::System` message is folded, in order, into the
+//! request's top-level `system` field. The cache contract declares this
 //! ([`TrailingSystemPlacement::InPlace`]) so the planner keeps the history
 //! marker when such a note changes.
 
@@ -211,19 +213,17 @@ fn model_accepts_mid_conversation_system(model: &str) -> bool {
         .is_some_and(|id| FAMILIES.iter().any(|family| id.starts_with(family)))
 }
 
-/// The index of the first message in the system run that closes `messages`,
-/// when that run directly follows a user or tool-result message. Empty
-/// system messages render nowhere and are skipped. The context planner
-/// applies the same rule to fragments when the contract declares
-/// [`TrailingSystemPlacement::InPlace`].
+/// The index of the first message in the system run that closes `messages`
+/// after at least one non-system message. Empty system messages render
+/// nowhere and are skipped. The context planner applies the same rule to
+/// fragments when the contract declares [`TrailingSystemPlacement::InPlace`].
 fn trailing_system_start(messages: &[Message]) -> Option<usize> {
     let mut start = None;
     for (index, message) in messages.iter().enumerate().rev() {
         match message.role {
             Role::System if message.joined_text().trim().is_empty() => {}
             Role::System => start = Some(index),
-            Role::User | Role::Tool => return start,
-            Role::Assistant => return None,
+            Role::User | Role::Tool | Role::Assistant => return start,
         }
     }
     None
@@ -453,14 +453,9 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 }
             }
         }
-        // The canonical user message before the run may render to nothing.
-        // A mid-conversation system message must follow a user message, so
-        // fall back to the top-level field, as every other adapter does.
-        if !tail_parts.is_empty()
-            && messages
-                .last()
-                .is_none_or(|message: &Value| message["role"] != "user")
-        {
+        // Every message before the run may render to nothing; a request
+        // without messages keeps the note in the top-level field.
+        if !tail_parts.is_empty() && messages.is_empty() {
             system_parts.append(&mut tail_parts);
         }
 
@@ -651,7 +646,18 @@ impl<T: HttpTransport> AnthropicProvider<T> {
         // The closing system note goes on after every marker is placed, so no
         // marker lands on it and every marked block precedes it.
         if !tail_parts.is_empty() {
-            if self.config.accepts_mid_conversation_system() {
+            let after_user = messages
+                .last()
+                .is_some_and(|message: &Value| message["role"] == "user");
+            if !after_user {
+                // A mid-conversation system message must follow a user
+                // message, and a request may not end with an assistant one.
+                let reminders: Vec<Value> = tail_parts
+                    .iter()
+                    .map(|text| system_reminder(text))
+                    .collect();
+                messages.push(json!({"role": "user", "content": reminders}));
+            } else if self.config.accepts_mid_conversation_system() {
                 // The documented form is plain-string content.
                 messages.push(json!({"role": "system", "content": tail_parts.join("\n\n")}));
             } else if let Some(last) = messages.last_mut() {
@@ -3735,7 +3741,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_note_after_an_assistant_message_stays_in_the_system_field() {
+    async fn a_note_after_an_assistant_message_becomes_a_user_reminder() {
         let model = "claude-opus-5-5";
         let request = ProviderRequest::new(
             ModelId::new(model),
@@ -3746,17 +3752,24 @@ mod tests {
                 Message::system("continue the goal"),
             ],
         )
-        .with_cache_boundary(ProviderCacheBoundary::default());
+        .with_cache_boundary(ProviderCacheBoundary::new(0, 1, 2));
         let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
             .await
             .expect("representable");
-        assert_eq!(payload["system"][1]["text"], "continue the goal");
-        assert!(
-            payload["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|message| message["role"] != "system")
+        assert_eq!(payload["system"].as_array().unwrap().len(), 1);
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages[1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            messages[2],
+            json!({"role": "user", "content": [{
+                "type": "text",
+                "text": "<system-reminder>\ncontinue the goal\n</system-reminder>",
+            }]}),
+            "a request may not end with an assistant message"
         );
     }
 

@@ -818,9 +818,9 @@ fn merge_into_messages(
 }
 
 /// The index of the first fragment in the system-role run that closes the
-/// request, when that run directly follows a user or tool-result message.
-/// Instruction and tool fragments render elsewhere and are skipped, as are
-/// empty system texts, which no adapter renders.
+/// request after at least one non-system message. Instruction and tool
+/// fragments render elsewhere and are skipped, as are empty system texts,
+/// which no adapter renders.
 fn trailing_system_start(fragments: &[ContextFragment]) -> Option<usize> {
     let mut start = None;
     for (index, fragment) in fragments.iter().enumerate().rev() {
@@ -845,8 +845,7 @@ fn trailing_system_start(fragments: &[ContextFragment]) -> Option<usize> {
         };
         match role {
             Role::System => start = Some(index),
-            Role::User | Role::Tool => return start,
-            Role::Assistant => return None,
+            Role::User | Role::Tool | Role::Assistant => return start,
         }
     }
     None
@@ -1652,7 +1651,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_after_an_assistant_message_is_not_in_place() {
+    fn a_note_after_an_assistant_message_is_in_place_too() {
         let p = profile(10_000, 10_000, 100);
         let sizer = CharRatioSizer::default();
         let fragments = vec![
@@ -1667,10 +1666,17 @@ mod tests {
         ];
         let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
             .with_trailing_system(TrailingSystemPlacement::InPlace)
-            .plan(fragments)
+            .plan(fragments.clone())
             .unwrap();
         assert_eq!(
             plan.cache_boundary(),
+            Some(ProviderCacheBoundary::new(0, 1, 2))
+        );
+        let hoisted = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            hoisted.cache_boundary(),
             Some(ProviderCacheBoundary::default())
         );
     }
