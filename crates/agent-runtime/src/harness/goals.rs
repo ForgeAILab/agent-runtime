@@ -619,6 +619,10 @@ impl ToolOutputProcessor for GoalComponent {
     }
 }
 
+/// Goal projection fields that change at accounted boundaries, rendered in
+/// the trailing progress fragment instead of the goal block.
+const GOAL_PROGRESS_FIELDS: [&str; 3] = ["generation", "usage", "updated_at"];
+
 #[async_trait]
 impl ContextContributor for GoalComponent {
     fn descriptor(&self) -> ComponentDescriptor {
@@ -630,9 +634,26 @@ impl ContextContributor for GoalComponent {
             return Ok(ContextPatch::default());
         };
         let state = self.decode_state(persisted)?;
+        // The goal itself sits ahead of the conversation and changes only
+        // when the goal does. Its generation, usage, and update time change
+        // at every accounted boundary, so they trail the conversation where
+        // a change rewrites nothing before it.
+        let mut goal = serde_json::to_value(state.projection())?;
+        let mut progress = serde_json::Map::new();
+        if let Some(fields) = goal.as_object_mut() {
+            for key in GOAL_PROGRESS_FIELDS {
+                if let Some(value) = fields.remove(key) {
+                    progress.insert(key.to_owned(), value);
+                }
+            }
+        }
         let rendered = format!(
-            "<persistent_goal>\n{}\nModel controls: use update_goal only for genuinely complete or blocked. User controls own pause, resume, edits, budgets, and clear. Only active goals may continue automatically.\n</persistent_goal>",
-            serde_json::to_string(&state.projection())?
+            "<persistent_goal>\n{}\nModel controls: use update_goal only for genuinely complete or blocked. User controls own pause, resume, edits, budgets, and clear. Only active goals may continue automatically. The current generation and usage follow the conversation in <goal_progress>.\n</persistent_goal>",
+            serde_json::to_string(&goal)?
+        );
+        let rendered_progress = format!(
+            "<goal_progress>\n{}\n</goal_progress>",
+            serde_json::to_string(&progress)?
         );
         let sensitivity = match self.sensitivity {
             PlanSensitivity::Public => Sensitivity::Public,
@@ -643,10 +664,20 @@ impl ContextContributor for GoalComponent {
                 "harness:persistent-goal",
                 FragmentKind::Memory,
                 FragmentSource::Host,
-                RegistryRevision::new(format!("goal-context-{}", state.generation)),
+                RegistryRevision::from_content(rendered.as_bytes()),
                 FragmentContent::Text(rendered),
             )
             .with_position(ContextPosition::new(ContextLane::Memory, 9_500))
+            .with_cache_class(CacheClass::Stable)
+            .with_sensitivity(sensitivity),
+            ContextFragment::new(
+                "harness:goal-progress",
+                FragmentKind::Continuation,
+                FragmentSource::Host,
+                RegistryRevision::from_content(rendered_progress.as_bytes()),
+                FragmentContent::Text(rendered_progress),
+            )
+            .with_position(ContextPosition::new(ContextLane::TailContext, 9_500))
             .with_cache_class(CacheClass::NoCache)
             .with_sensitivity(sensitivity),
         ]))
@@ -1063,7 +1094,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn context_is_no_cache_and_stopped_goal_disables_tools() {
+    async fn goal_block_is_stable_progress_trails_and_stopped_goal_disables_tools() {
         let component = GoalComponent::public();
         let state =
             GoalState::new(GoalId::new("goal-1"), "Finish", None, Timestamp(1), 0, None).unwrap();
@@ -1078,8 +1109,42 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(context.fragments.len(), 1);
-        assert_eq!(context.fragments[0].cache_class, CacheClass::NoCache);
+        assert_eq!(context.fragments.len(), 2);
+        let goal = &context.fragments[0];
+        assert_eq!(goal.cache_class, CacheClass::Stable);
+        assert_eq!(goal.position.lane, ContextLane::Memory);
+        let progress = &context.fragments[1];
+        assert_eq!(progress.cache_class, CacheClass::NoCache);
+        assert_eq!(progress.position.lane, ContextLane::TailContext);
+        let FragmentContent::Text(goal_text) = &goal.content else {
+            panic!("goal block is text");
+        };
+        let FragmentContent::Text(progress_text) = &progress.content else {
+            panic!("goal progress is text");
+        };
+        assert!(goal_text.contains("\"objective\":\"Finish\""));
+        assert!(!goal_text.contains("\"usage\""));
+        assert!(!goal_text.contains("\"generation\""));
+        assert!(progress_text.contains("\"usage\""));
+        assert!(progress_text.contains("\"generation\":1"));
+
+        // Usage accounting moves only the progress fragment.
+        let mut accounted = state.clone();
+        accounted.usage.charged_tokens = Some(42);
+        accounted.generation += 1;
+        accounted.updated_at = Timestamp(5);
+        let later = component
+            .contribute(&ContextView {
+                session: SessionId::new("session"),
+                turn: TurnId::new("turn"),
+                history: Arc::from(Vec::new()),
+                activation: Fingerprint::of("activation"),
+                state: Some(component.state_patch(&accounted).unwrap().into_state()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(later.fragments[0], context.fragments[0]);
+        assert_ne!(later.fragments[1], context.fragments[1]);
 
         let mut stopped = state;
         stopped
