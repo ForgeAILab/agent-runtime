@@ -1,7 +1,7 @@
 ---
 created_at: 2026-12-01T04:44:46Z
-updated_at: 2026-12-01T04:44:46Z
-completed_at:
+updated_at: 2026-12-01T08:15:15Z
+completed_at: 2026-12-01T08:15:15Z
 ---
 
 ## 1. Contract
@@ -33,4 +33,4 @@ completed_at:
 ## 5. Verification
 
 - [x] 5.1 Workspace tests and clippy (2,449 passed, clippy clean).
-- [ ] 5.2 Three-turn Opus 5.5 canary before and after (64K cap): count unmarked requests in turns 2 and 3.
+- [x] 5.2 Three-turn Opus 5.5 canary before and after (64K cap): unmarked requests 7 → 0, uncached 338K → 2K, cache read 76.8% → 95.9%, $2.55 → $1.06 (2026-12-01).
