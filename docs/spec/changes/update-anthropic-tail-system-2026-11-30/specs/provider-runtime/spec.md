@@ -4,13 +4,17 @@
 
 The Anthropic adapter SHALL declare in-place trailing system placement in its
 cache contract. When the canonical request ends with one or more system
-messages that follow a message rendered with the `user` role, the adapter
-SHALL render that run, merged into one message, after the user message: as a
-`system`-role message when the model accepts mid-conversation system messages,
-and otherwise as text blocks wrapped in `<system-reminder>` appended to that
-user message. A host MAY override the model inference. System messages
-anywhere else SHALL stay in the top-level `system` field. The adapter MUST NOT
-place a cache marker on the rendered note.
+messages after at least one other message, the adapter SHALL render that run,
+merged into one message, where it stands. After a message rendered with the
+`user` role it SHALL be a `system`-role message when the model accepts
+mid-conversation system messages, and otherwise text blocks wrapped in
+`<system-reminder>` appended to that user message. After an assistant message
+it SHALL be a user message of `<system-reminder>` text blocks, so the request
+never ends with an assistant message. A host MAY override the model inference.
+System messages anywhere else SHALL stay in the top-level `system` field. The
+adapter MUST NOT place a cache marker on the rendered note. Adapters that
+render every system message where it stands (Responses, Chat Completions)
+SHALL declare the same placement.
 
 #### Scenario: A budget notice follows tool results
 
@@ -30,8 +34,16 @@ place a cache marker on the rendered note.
 - **THEN** the notice is a `<system-reminder>` text block at the end of the
   last user message
 
-#### Scenario: A system note follows an assistant message
+#### Scenario: A goal continuation note follows an assistant message
 
-- **GIVEN** a request whose system note follows an assistant message
+- **GIVEN** a request whose closing system note follows an assistant message
+- **WHEN** the adapter serializes the request
+- **THEN** the last entry in `messages` is a user message holding the note as
+  a `<system-reminder>` text block
+- **AND** the top-level `system` field does not contain it
+
+#### Scenario: A system note between user messages
+
+- **GIVEN** a request with a system note followed by another user message
 - **WHEN** the adapter serializes the request
 - **THEN** the note is placed in the top-level `system` field

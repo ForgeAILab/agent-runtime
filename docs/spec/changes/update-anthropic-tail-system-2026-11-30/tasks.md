@@ -18,10 +18,12 @@ completed_at:
 ## 3. Anthropic adapter
 
 - [x] 3.1 Declare `InPlace` in `normalize_cache_capabilities`.
-- [x] 3.2 Render the trailing system run in place: one `role: system` message on supporting models, `<system-reminder>` text blocks in the preceding user message otherwise; hoist when the run does not follow a user message.
+- [x] 3.2 Render the closing system run in place: one `role: system` message on supporting models, `<system-reminder>` text blocks in the preceding user message otherwise, and a user message of `<system-reminder>` blocks after an assistant message.
 - [x] 3.3 `AnthropicConfig::mid_conversation_system` override and model-id inference.
 - [x] 3.4 Markers never land on the note; system-lane marker accounting counts only hoisted blocks.
 - [x] 3.5 Unit tests for both wire forms, hoisting fallback, markers, and the declared contract (the planner side is covered by 2.3 and the builder reconciliation test).
+
+- [x] 3.6 Responses and Chat Completions declare `InPlace`.
 
 ## 4. Goal harness
 

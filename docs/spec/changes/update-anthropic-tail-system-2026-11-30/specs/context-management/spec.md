@@ -7,9 +7,9 @@ canonical request rendering. When provider lane reordering would place a
 changing tool or system block before a nominally stable later lane, Runtime
 MUST emit no explicit marker and MUST suppress the provider read expectation
 for that request. A changing system block that trails every non-system message
-and follows a user or tool-result message SHALL NOT count as reordered when
-the provider's cache contract declares in-place trailing system placement; it
-MUST NOT be counted in the stable prefix. An unmarked request MUST NOT
+SHALL NOT count as reordered when the provider's cache contract declares
+in-place trailing system placement; it MUST NOT be counted in the stable
+prefix. An unmarked request MUST NOT
 establish a provider-cache baseline for a later request. Runtime MUST NOT
 attach a full CacheIdentity to evidence for a smaller marked prefix. Stable
 content that the selected adapter cannot represent on its provider wire MUST
