@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-01T07:01:57Z
-updated_at: 2026-12-01T07:25:00Z
+updated_at: 2026-12-01T07:58:25Z
 completed_at:
 ---
 
@@ -15,8 +15,9 @@ completed_at:
 - [x] 2.1 Stage closing notes with the plan; on provider commit make them pending at the response position.
 - [x] 2.2 Settle pending notes once history holds an assistant message there; drop entries whose response is gone or changed.
 - [x] 2.3 Render settled notes before their response with its group and cache class; carry an unchanged closing note by its latest copy.
-- [x] 2.4 Persist and restore the ledger in `runtime.core.sent_notes`; discard an unreadable record.
-- [x] 2.5 Unit tests: a note stays in place across requests; an unchanged note is not repeated; a changed one is appended; a failed attempt records nothing; resume restores.
+- [x] 2.4 Persist and restore the ledger in `runtime.core.sent_notes` as redaction-safe state; keep only all-`Public` closing runs; discard an unreadable record.
+- [x] 2.5 Unit tests: a note stays in place across requests; an unchanged note is not repeated; a changed one is appended; a failed attempt records nothing; a run with a sensitive note is not kept; resume restores.
+- [x] 2.6 Integration test: save through a store that drops non-redaction-safe state and round-trips JSON, resume in a new runtime, and the next request extends the last one (fails with a sensitive record).
 
 ## 3. Anthropic adapter
 
@@ -27,4 +28,4 @@ completed_at:
 
 - [x] 4.1 Workspace tests and clippy (2,462 passed, clippy clean).
 - [x] 4.2 Live probe (Opus 5.5, 2026-12-01): a thinking block produced after a note kept in place replays with no `input_transformations` for the system-message, appended-reminder and continuation forms; a moved note gave 400 / `thinking_dropped`.
-- [ ] 4.3 Three-turn Opus 5.5 canary.
+- [ ] 4.3 Three-turn Opus 5.5 canary: no `removed … sent-note` divergence and a cache read on the first request after each resume.

@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-01T07:01:57Z
-updated_at: 2026-12-01T07:25:00Z
+updated_at: 2026-12-01T07:58:25Z
 ---
 
 # Keep a sent system note where it was sent
@@ -23,10 +23,11 @@ it, and this account enforces the check (probed 2026-12-01 on Opus 5.5).
 
 - **Runtime planner (`RunPlanner`):**
   - Under `InPlace` placement, it records the closing notes of each request that crosses the provider boundary, with the history position the response will take.
+  - It records a closing run only when every note in it is `Public`, and records it whole: the run renders as one message, so keeping part of it would change the bytes where it was read. A run with any other note moves as before.
   - Once history holds an assistant message at that position, the notes become a sent entry, keyed by that message's fingerprint.
   - On every later request, each sent entry whose response still sits at its position is rendered right before that response: in the Conversation lane, with the response's conversation group and cache class.
   - A closing note whose text equals the latest sent copy of the same fragment id is carried by that copy instead of being sent again. A changed note is sent at the tail and becomes a new entry.
-  - The ledger persists in session extension state (`runtime.core.sent_notes`) and is restored on resume. An unreadable record is discarded.
+  - The ledger persists as redaction-safe session extension state (`runtime.core.sent_notes`) and is restored on resume. An unreadable record is discarded. A host store that keeps only redaction-safe state still returns it; losing it costs a cache rewrite from the earliest kept note on the first request after resume, which the first canary showed (40.7K written) while the ledger was marked sensitive.
 - **Context planner:** under `InPlace`, every system message after the first non-system message is in place, not only the closing run. It never counts as a hoisted system block, a changing one never zeroes the boundary, and a stable one that no stable message follows fails closed.
 - **Anthropic adapter:** renders every system run after the first non-system message where it stands.
   - After a user or tool-result message and before an assistant message or the end, it becomes one `system` message on models that accept it.
@@ -44,6 +45,8 @@ it, and this account enforces the check (probed 2026-12-01 on Opus 5.5).
   - The budget notice adds one short copy per request in its window.
   - Goal progress changes only at accounted boundaries.
 - Checkpoints: one new extension-state namespace; no revision constant changes. Sessions without the record start with an empty ledger.
+- A host that persists no extension state at all pays one cache rewrite from the earliest kept note on each resume.
+- Notes that are not `Public` (a sensitive goal, sensitive internal-turn input) keep moving, with today's cost to the thinking produced after them. Smith marks its budget notice `Public`: it is a fixed template plus a token count.
 - Released together with `update-anthropic-tail-system` as 0.15.0.
 
 ## Not in scope

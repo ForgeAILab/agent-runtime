@@ -5,14 +5,16 @@
 The runtime planner SHALL, when the provider's cache contract declares
 in-place trailing system placement, record the system notes that close each
 request crossing the provider boundary, with the history position its response
-takes. Once history holds an assistant message at that position, every later
+takes. It SHALL record a closing run only when every note in it is `Public`,
+and then the whole run. Once history holds an assistant message at that position, every later
 request SHALL render those notes, unchanged and in order, immediately before
 that message, in the response's conversation group and cache class. Notes
 whose response is no longer at that position, or whose response changed, MUST
 NOT be rendered. A closing note whose text equals the latest rendered copy of
 the same fragment SHALL be omitted from the tail. A note whose request did not
-yield a committed response MUST NOT be recorded. The record SHALL survive
-resume and MUST NOT change checkpoint revisions.
+yield a committed response MUST NOT be recorded. The record SHALL be
+redaction-safe session state, SHALL survive resume through a store that keeps
+only redaction-safe state, and MUST NOT change checkpoint revisions.
 
 #### Scenario: A budget notice is not moved by the next request
 
@@ -33,6 +35,19 @@ resume and MUST NOT change checkpoint revisions.
 - **GIVEN** a budget notice whose remaining count changed after request A
 - **WHEN** the runtime plans request B
 - **THEN** A's copy stays in place and the new text closes request B
+
+#### Scenario: A run with a sensitive note moves as before
+
+- **GIVEN** request A closes with a public budget notice and a sensitive goal progress note
+- **WHEN** the runtime plans request B
+- **THEN** neither note is kept in A's place
+- **AND** the closing run of B carries both notes again
+
+#### Scenario: The record survives a plaintext store
+
+- **GIVEN** a kept note and a host store that drops state that is not redaction-safe
+- **WHEN** the session is saved, reloaded and continued
+- **THEN** the first request after resume extends the last request before it
 
 #### Scenario: A failed attempt records nothing
 
