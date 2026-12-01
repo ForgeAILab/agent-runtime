@@ -30,7 +30,7 @@ use agent_runtime_core::provider::{
     AuthKind, Capabilities, FinishReason, HostedSearchAction, ModelDescriptor, ModelId,
     PromptCacheControl, Provider, ProviderCacheBehavior, ProviderCacheContract,
     ProviderCallContext, ProviderError, ProviderErrorKind, ProviderRequest, ProviderStream,
-    ProviderStreamEvent, ReasoningSupport, ToolChoice,
+    ProviderStreamEvent, ReasoningSupport, ToolChoice, TrailingSystemPlacement,
 };
 use agent_runtime_core::provider_credential::{
     CredentialInvalidation, ProviderAuthRejection, ProviderCredentialError,
@@ -499,6 +499,8 @@ fn normalize_cache_capabilities(capabilities: &mut Capabilities, base_url: &str)
     });
     contract.retention = Default::default();
     contract.key_revision = None;
+    // `translate_history` renders every system message as an input item where it stands.
+    contract.trailing_system = TrailingSystemPlacement::InPlace;
     if !is_official_openai_responses_base_url(base_url) {
         contract.maintenance.clear();
         contract.conformance = None;
@@ -2657,6 +2659,7 @@ mod tests {
         assert_eq!(contract.behavior, ProviderCacheBehavior::ImplicitPrefix);
         assert_eq!(contract.key_revision, None);
         assert_eq!(contract.retention, CacheRetentionContract::default());
+        assert_eq!(contract.trailing_system, TrailingSystemPlacement::InPlace);
         let payload = provider
             .build_payload(
                 &ProviderRequest::new(ModelId::new("grok-4.5"), vec![]),

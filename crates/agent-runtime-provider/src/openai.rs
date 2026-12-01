@@ -27,7 +27,7 @@ use agent_runtime_core::provider::{
     Capabilities, FinishReason, ModelDescriptor, ModelId, PromptCacheControl, Provider,
     ProviderCacheBehavior, ProviderCacheContract, ProviderCallContext, ProviderError,
     ProviderErrorKind, ProviderRequest, ProviderStream, ProviderStreamEvent, ReasoningConfig,
-    ToolChoice,
+    ToolChoice, TrailingSystemPlacement,
 };
 use agent_runtime_core::provider_credential::{
     CredentialInvalidation, ProviderAuthRejection, ProviderCredentialError,
@@ -541,6 +541,8 @@ fn normalize_cache_capabilities(capabilities: &mut Capabilities) {
     });
     contract.retention = Default::default();
     contract.key_revision = None;
+    // `to_openai_messages` renders every system message where it stands.
+    contract.trailing_system = TrailingSystemPlacement::InPlace;
     contract.maintenance.clear();
     contract.resource_operations.clear();
     contract.conformance = None;
@@ -3569,6 +3571,7 @@ mod tests {
         assert_eq!(contract.behavior, ProviderCacheBehavior::ImplicitPrefix);
         assert_eq!(contract.key_revision, None);
         assert_eq!(contract.retention, CacheRetentionContract::default());
+        assert_eq!(contract.trailing_system, TrailingSystemPlacement::InPlace);
         let payload = provider.build_payload(
             &ProviderRequest::new(ModelId::new("gpt-x"), vec![]),
             &SessionId::new("session-a"),
