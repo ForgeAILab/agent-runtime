@@ -21,9 +21,12 @@ The goal block (`harness:persistent-goal`) has the same problem from the
 Memory lane: it carries usage and `updated_at`, so it changes on every request
 and rewrites the prompt ahead of all history, on Anthropic and on ChatGPT.
 
-Moving changing content out of `system` also helps preserved thinking: a
-changed `system` invalidates every thinking block in the conversation, while a
-note at the tail affects only reasoning produced after it.
+Preserved thinking binds each thinking block to `system`, the tools, and every
+message before it; this account enforces the check (a mismatched replay returns
+400 unless `drop_block` is set, probed 2026-12-01). A hoisted note that changes
+or appears invalidates every thinking block in the conversation. A note at the
+tail that moves on the next request invalidates the block produced after it
+instead (see Not in scope).
 
 A goal continuation turn has no new user message: its request ends with the
 previous turn's assistant message, and the internal-turn note is hoisted. Opus
@@ -45,7 +48,10 @@ prefill", probed 2026-12-01), as do the other models that dropped prefill.
   a `{"role": "system"}` message on models that accept mid-conversation system
   messages, otherwise `<system-reminder>` text blocks appended to that user
   message. After an assistant message it is a user message of
-  `<system-reminder>` blocks, which also makes goal continuation turns valid.
+  `<system-reminder>` blocks, so the first request of a goal continuation turn
+  is no longer rejected as a prefill. Its later requests still replay a
+  thinking block produced after the moved note (dropped under `drop_block`,
+  400 otherwise).
   `AnthropicConfig::mid_conversation_system` overrides the model-id inference.
   Cache markers never land on the note.
 - **Responses and Chat Completions adapters:** already render every system
@@ -74,5 +80,9 @@ prefill", probed 2026-12-01), as do the other models that dropped prefill.
 - Keeping a sent note in place on later requests (append-only notes). A note
   that moves to the new tail on each request still invalidates the thinking
   produced after it on preserved-thinking models; that needs notes recorded in
-  the transcript and is proposed separately.
+  the transcript and is proposed separately. Trade-off: while a constant note
+  lasts several requests, today's hoisting keeps that stretch's thinking valid
+  (and drops the thinking from before the note), while this change keeps the
+  earlier thinking and drops the stretch's. Derived from the documented check;
+  the adapter does not read `input_transformations`, so it is not measured.
 - Gemini keeps `Hoisted`: it folds system messages into `system_instruction`.
