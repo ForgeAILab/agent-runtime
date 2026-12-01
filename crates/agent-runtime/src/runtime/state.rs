@@ -17,7 +17,9 @@ use agent_runtime_core::store::{TurnManifest, VersionedSessionState};
 use agent_runtime_core::usage::UsageLedger;
 use agent_runtime_registry::RegistryRevision;
 
-use crate::agent::planning::{PREVIOUS_CACHE_STATE_NAMESPACE, RunPlanner};
+use crate::agent::planning::{
+    PREVIOUS_CACHE_STATE_NAMESPACE, RunPlanner, SENT_NOTES_STATE_NAMESPACE,
+};
 use crate::capability::ActivationEpoch;
 use crate::harness::{ACTIVATION_STATE_NAMESPACE, SessionAbilities};
 use crate::runtime::inject::UnresolvedInjections;
@@ -389,6 +391,16 @@ impl SessionExecutionContext {
                 state.insert(PREVIOUS_CACHE_STATE_NAMESPACE.to_owned(), cache);
             }
         }
+        // The live ledger replaces whatever record the session was opened
+        // with; an empty ledger leaves none.
+        match self.planner.persisted_sent_notes() {
+            Some(notes) => {
+                state.insert(SENT_NOTES_STATE_NAMESPACE.to_owned(), notes);
+            }
+            None => {
+                state.remove(SENT_NOTES_STATE_NAMESPACE);
+            }
+        }
         if let Some(request) = self.returned_interaction_value() {
             state.insert(
                 RETURNED_INTERACTION_STATE_NAMESPACE.to_owned(),
@@ -451,6 +463,7 @@ impl SessionExecutionContext {
             .shared();
         state.remove(PREVIOUS_CACHE_STATE_NAMESPACE);
         state.remove(ARTIFACT_REFERENCES_STATE_NAMESPACE);
+        state.remove(SENT_NOTES_STATE_NAMESPACE);
         state.extend(
             self.snapshot_generated_state(BTreeMap::new(), false, false)
                 .into_iter()

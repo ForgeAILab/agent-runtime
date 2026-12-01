@@ -712,6 +712,13 @@ impl Driver {
             (None, false) => None,
         };
         let planner = self.planner_template.fork_session(&session);
+        if let Some(persisted) =
+            extension_state.get(crate::agent::planning::SENT_NOTES_STATE_NAMESPACE)
+        {
+            if !planner.restore_sent_notes(persisted) {
+                extension_state.remove(crate::agent::planning::SENT_NOTES_STATE_NAMESPACE);
+            }
+        }
         if !defer_pending_interaction {
             if let Some(persisted) =
                 extension_state.get(crate::agent::planning::PREVIOUS_CACHE_STATE_NAMESPACE)

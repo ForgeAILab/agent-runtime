@@ -45,10 +45,11 @@ use agent_runtime_core::manifest::{
     SegmentId, SegmentSensitivity, SummaryCoverage,
 };
 use agent_runtime_core::provider::{
-    CacheEndpointIdentity, HostedTool, ProviderRequest, ToolSchema,
+    CacheEndpointIdentity, HostedTool, ProviderRequest, ToolSchema, TrailingSystemPlacement,
 };
 use agent_runtime_core::store::VersionedSessionState;
 use agent_runtime_registry::{Fingerprint, RegistryRevision};
+use serde::{Deserialize, Serialize};
 
 /// The `PlanInputs` key carrying the sealed registry snapshot's fingerprint.
 pub const REGISTRY_SNAPSHOT_KEY: &str = "registry_snapshot";
@@ -66,6 +67,10 @@ pub const CACHE_POLICY_KEY: &str = "cache_policy";
 /// baseline across process resume.
 pub(crate) const PREVIOUS_CACHE_STATE_NAMESPACE: &str = "runtime.core.previous_cache";
 const PREVIOUS_CACHE_STATE_REVISION: &str = "previous-cache-state-1";
+pub(crate) const SENT_NOTES_STATE_NAMESPACE: &str = "runtime.core.sent_notes";
+const SENT_NOTES_STATE_REVISION: &str = "sent-notes-state-1";
+/// Id prefix of a sent note rendered back into the conversation.
+const SENT_NOTE_ID_PREFIX: &str = "sent-note";
 /// Number of most-recent completed intra-turn tool exchanges kept
 /// `Requirement::Required` while an active turn is still in flight.
 const RECENT_INTRA_TURN_EXCHANGES_TO_KEEP_REQUIRED: usize = 2;
@@ -191,6 +196,86 @@ struct StagedPlanState {
     plan: Fingerprint,
     memo: std::sync::Arc<CompactionMemo>,
     sample: CalibrationSample,
+    notes: Option<SentNotes>,
+}
+
+/// One note as it closed a request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SentNote {
+    /// The contributing fragment's id.
+    id: FragmentId,
+    kind: FragmentKind,
+    content: FragmentContent,
+    sensitivity: Sensitivity,
+}
+
+/// The notes that closed one request, kept before the response to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SentNotes {
+    /// Absolute history index the response took: the history length when
+    /// the request was sent.
+    position: usize,
+    /// Fingerprint of that response, once history holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response: Option<Fingerprint>,
+    notes: Vec<SentNote>,
+}
+
+/// Closing notes already sent, kept where the model read them.
+///
+/// A note re-contributed on every request would otherwise move to the new
+/// end and leave a gap where the model read it, which rewrites the cached
+/// prefix and invalidates every thinking block produced after it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct SentNoteLedger {
+    /// Notes whose response history holds, in history order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entries: Vec<SentNotes>,
+    /// Notes of the last request that crossed the provider boundary, until
+    /// history holds its response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<SentNotes>,
+}
+
+impl SentNoteLedger {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.pending.is_none()
+    }
+
+    /// Settles the pending notes against `history` (absolute indices start
+    /// at `offset`) and drops entries whose response is gone or changed.
+    fn settle(&mut self, history: &[Message], offset: usize) {
+        let end = offset.saturating_add(history.len());
+        let at = |position: usize| {
+            position
+                .checked_sub(offset)
+                .and_then(|index| history.get(index))
+        };
+        if let Some(mut pending) = self.pending.take() {
+            if pending.position >= end {
+                // The same request again (a retry); its response is not in.
+                self.pending = Some(pending);
+            } else if let Some(message) = at(pending.position) {
+                if message.role == Role::Assistant {
+                    pending.response = Some(response_fingerprint(message));
+                    self.entries
+                        .retain(|entry| entry.position != pending.position);
+                    self.entries.push(pending);
+                    self.entries.sort_by_key(|entry| entry.position);
+                }
+            }
+        }
+        self.entries.retain(|entry| {
+            entry.position < end
+                && at(entry.position).is_none_or(|message| {
+                    entry.response.as_ref() == Some(&response_fingerprint(message))
+                })
+        });
+    }
+}
+
+fn response_fingerprint(message: &Message) -> Fingerprint {
+    Fingerprint::of(serde_json::to_vec(message).expect("messages are JSON serializable"))
 }
 
 /// Scales the inner sizer's count for fragments observed in the calibration
@@ -326,6 +411,8 @@ pub struct RunPlanner {
     calibration: Mutex<InputCalibration>,
     /// Memo and calibration sample of the latest plan, applied on commit.
     staged: Mutex<Option<StagedPlanState>>,
+    /// Closing notes already sent, kept where they were sent.
+    sent_notes: Mutex<SentNoteLedger>,
 }
 
 /// What one planned turn produced.
@@ -366,6 +453,7 @@ impl RunPlanner {
             compaction_memo: Mutex::new(std::sync::Arc::default()),
             calibration: Mutex::new(InputCalibration::default()),
             staged: Mutex::new(None),
+            sent_notes: Mutex::new(SentNoteLedger::default()),
         }
     }
 
@@ -529,6 +617,118 @@ impl RunPlanner {
                 .clone(),
         )
     }
+    /// The sent-note ledger as session state, or `None` while it is empty.
+    pub(crate) fn persisted_sent_notes(&self) -> Option<VersionedSessionState> {
+        let ledger = self.sent_notes.lock().expect("sent notes lock poisoned");
+        (!ledger.is_empty()).then(|| {
+            VersionedSessionState::new(
+                RegistryRevision::new(SENT_NOTES_STATE_REVISION),
+                serde_json::to_value(&*ledger).expect("sent notes are JSON serializable"),
+            )
+        })
+    }
+
+    /// Restores the sent-note ledger. Returns `false`, leaving the ledger
+    /// empty, for a record this runtime cannot read: losing it costs one
+    /// cache rewrite, not the session.
+    pub(crate) fn restore_sent_notes(&self, persisted: &VersionedSessionState) -> bool {
+        if persisted.revision != RegistryRevision::new(SENT_NOTES_STATE_REVISION) {
+            return false;
+        }
+        match serde_json::from_value::<SentNoteLedger>(persisted.value.clone()) {
+            Ok(ledger) => {
+                *self.sent_notes.lock().expect("sent notes lock poisoned") = ledger;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn notes_in_place(&self) -> bool {
+        self.cache_capability.contract.trailing_system == TrailingSystemPlacement::InPlace
+    }
+
+    /// Renders every settled note before its response and carries a closing
+    /// note whose text equals its latest rendered copy.
+    fn place_sent_notes(
+        &self,
+        fragments: &mut Vec<ContextFragment>,
+        history: &[Message],
+        history_index_offset: usize,
+    ) {
+        let entries = {
+            let mut ledger = self.sent_notes.lock().expect("sent notes lock poisoned");
+            ledger.settle(history, history_index_offset);
+            ledger.entries.clone()
+        };
+        let mut latest: BTreeMap<FragmentId, (FragmentId, Fingerprint)> = BTreeMap::new();
+        let mut placed = Vec::new();
+        for entry in entries {
+            // The note follows the message before its response; both must be
+            // in this view.
+            if entry.position <= history_index_offset {
+                continue;
+            }
+            let response_id = FragmentId::new(format!("history:{}", entry.position));
+            let Some(response) = fragments.iter().find(|fragment| fragment.id == response_id)
+            else {
+                continue;
+            };
+            let (group, class, requirement) = (
+                response.conversation_group.clone(),
+                response.cache_class,
+                response.requirement,
+            );
+            for (index, note) in entry.notes.iter().enumerate() {
+                let id = format!("{SENT_NOTE_ID_PREFIX}:{}:{index:04}", entry.position);
+                let mut fragment = ContextFragment::new(
+                    id.clone(),
+                    note.kind,
+                    FragmentSource::Host,
+                    RegistryRevision::from_content(
+                        serde_json::to_vec(&note.content)
+                            .expect("note content is JSON serializable"),
+                    ),
+                    note.content.clone(),
+                )
+                .with_position(ContextPosition::new(
+                    ContextLane::Conversation,
+                    (entry.position - 1) as u64,
+                ))
+                // After the message before the response (its priority is its
+                // index) and ahead of the response's own sequence.
+                .with_priority(entry.position as i32)
+                .with_cache_class(class)
+                .with_sensitivity(note.sensitivity);
+                if let Some(group) = &group {
+                    fragment = fragment.in_conversation_group(group.clone());
+                }
+                if requirement == Requirement::Optional {
+                    fragment = fragment.optional();
+                }
+                latest.insert(
+                    note.id.clone(),
+                    (FragmentId::new(id), note.content.fingerprint()),
+                );
+                placed.push(fragment);
+            }
+        }
+        for fragment in fragments.iter_mut() {
+            if fragment.position.lane != ContextLane::TailContext {
+                continue;
+            }
+            if let Some((copy, content)) = latest.get(&fragment.id) {
+                if *content == fragment.content.fingerprint() {
+                    fragment.carried_by = Some(agent_runtime_context::fragment::Carrier {
+                        fragment: copy.clone(),
+                        content: content.clone(),
+                    });
+                }
+            }
+        }
+        fragments.extend(placed);
+    }
+
     pub(crate) fn has_previous_cache(&self) -> bool {
         self.previous_cache
             .lock()
@@ -595,6 +795,12 @@ impl RunPlanner {
                 .compaction_memo
                 .lock()
                 .expect("compaction memo lock poisoned") = staged.memo;
+            // Whatever an earlier request left pending was settled when this
+            // plan was built; only this request's notes can await a response.
+            self.sent_notes
+                .lock()
+                .expect("sent notes lock poisoned")
+                .pending = staged.notes;
             self.calibration
                 .lock()
                 .expect("calibration lock poisoned")
@@ -799,6 +1005,10 @@ impl RunPlanner {
             contributed,
             active_turn_start,
         );
+        let notes_in_place = self.notes_in_place();
+        if notes_in_place {
+            self.place_sent_notes(&mut fragments, history, history_index_offset);
+        }
         apply_carriers(&mut fragments);
 
         // Replay the committed compaction before the budget check. Judging the
@@ -865,6 +1075,24 @@ impl RunPlanner {
             .values()
             .map(|&tokens| u64::from(tokens))
             .sum();
+        let notes = notes_in_place
+            .then(|| {
+                agent_runtime_context::closing_notes(sent)
+                    .into_iter()
+                    .map(|fragment| SentNote {
+                        id: fragment.id.clone(),
+                        kind: fragment.kind,
+                        content: fragment.content.clone(),
+                        sensitivity: fragment.sensitivity,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|notes| !notes.is_empty())
+            .map(|notes| SentNotes {
+                position: history_index_offset.saturating_add(history.len()),
+                response: None,
+                notes,
+            });
         *self.staged.lock().expect("staged plan lock poisoned") = Some(StagedPlanState {
             plan: plan.fingerprint(),
             memo: std::sync::Arc::new(memo),
@@ -872,6 +1100,7 @@ impl RunPlanner {
                 raw_tokens,
                 fragments: std::sync::Arc::new(fragments_sent),
             },
+            notes,
         });
 
         let plan = if semantic_provenance.is_empty() {
@@ -3154,5 +3383,213 @@ mod tests {
         assert!(segments.contains("history:7"));
         assert!(segments.contains("history:8"));
         assert!(segments.contains("history:9"));
+    }
+
+    fn in_place_planner(placement: TrailingSystemPlacement) -> RunPlanner {
+        use agent_runtime_core::provider::{
+            CacheEvidenceCapabilities, ProviderCacheBehavior, ProviderCacheContract,
+        };
+        RunPlanner::new(
+            profile(64_000),
+            "fake",
+            Arc::new(CharRatioSizer::default()),
+            ContextPolicy::new(RegistryRevision::new("ctx-1"), 64, 0),
+            None,
+            ProviderCacheCapability::from_contract(
+                RegistryRevision::new("cache-1"),
+                "fake",
+                ProviderCacheContract {
+                    behavior: ProviderCacheBehavior::ExplicitBreakpoint { max_breakpoints: 4 },
+                    evidence: CacheEvidenceCapabilities {
+                        stream: true,
+                        ..Default::default()
+                    },
+                    trailing_system: placement,
+                    ..ProviderCacheContract::default()
+                },
+            ),
+            RunRevisions::empty(),
+        )
+    }
+
+    fn note(text: &str) -> ContextFragment {
+        ContextFragment::new(
+            "smith.budget-notice",
+            FragmentKind::Continuation,
+            FragmentSource::Host,
+            RegistryRevision::from_content(text),
+            FragmentContent::Text(text.to_owned()),
+        )
+        .with_position(ContextPosition::new(ContextLane::TailContext, 0))
+        .with_cache_class(CacheClass::Ephemeral)
+    }
+
+    fn exchange(history: &mut Vec<Message>, step: usize) {
+        let id = ToolCallId::new(format!("call-{step}"));
+        history.push(Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+            id: id.clone(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path": format!("{step}.rs")}),
+        })]));
+        history.push(Message::tool_result(ToolResultBlock {
+            call_id: id,
+            name: "read".into(),
+            content: vec![ContentPart::text(format!("contents {step}"))],
+            is_error: false,
+        }));
+    }
+
+    /// Plans one request and commits it as crossing the provider boundary.
+    fn send(planner: &RunPlanner, history: &[Message], notes: &[ContextFragment]) -> Vec<Message> {
+        let planned = planner
+            .plan_activated_turn_from(None, history, &[], notes, 0, &RunRevisions::empty(), &[])
+            .unwrap();
+        planner.commit_provider_plan(&planned.plan);
+        planned.plan.messages().to_vec()
+    }
+
+    fn texts(messages: &[Message]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| match message.role {
+                Role::System => format!("system: {}", message.joined_text()),
+                Role::User => format!("user: {}", message.joined_text()),
+                Role::Assistant => "assistant".to_owned(),
+                Role::Tool => "tool".to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sent_note_stays_where_it_was_sent() {
+        let planner = in_place_planner(TrailingSystemPlacement::InPlace);
+        let mut history = vec![Message::user("fix the bug")];
+        let first = send(&planner, &history, &[note("2,000 tokens left")]);
+        assert_eq!(
+            texts(&first),
+            vec!["user: fix the bug", "system: 2,000 tokens left"]
+        );
+
+        exchange(&mut history, 0);
+        // Unchanged: carried by the copy in place, not repeated at the end.
+        let second = send(&planner, &history, &[note("2,000 tokens left")]);
+        assert_eq!(
+            texts(&second),
+            vec![
+                "user: fix the bug",
+                "system: 2,000 tokens left",
+                "assistant",
+                "tool"
+            ]
+        );
+        assert_eq!(&second[..2], &first[..]);
+
+        exchange(&mut history, 1);
+        // Changed: the earlier copy stays, the new text closes the request.
+        let third = send(&planner, &history, &[note("1,200 tokens left")]);
+        assert_eq!(
+            texts(&third),
+            vec![
+                "user: fix the bug",
+                "system: 2,000 tokens left",
+                "assistant",
+                "tool",
+                "assistant",
+                "tool",
+                "system: 1,200 tokens left",
+            ]
+        );
+        assert_eq!(&third[..4], &second[..]);
+
+        exchange(&mut history, 2);
+        let fourth = send(&planner, &history, &[]);
+        assert_eq!(&fourth[..7], &third[..], "every sent copy stays in place");
+        assert_eq!(fourth.len(), 9);
+    }
+
+    #[test]
+    fn a_note_from_a_request_without_a_response_is_not_kept() {
+        let planner = in_place_planner(TrailingSystemPlacement::InPlace);
+        let mut history = vec![Message::user("fix the bug")];
+        send(&planner, &history, &[note("failed attempt")]);
+        // The attempt failed; the retry sends a different note.
+        let retry = send(&planner, &history, &[note("retry")]);
+        assert_eq!(texts(&retry), vec!["user: fix the bug", "system: retry"]);
+        exchange(&mut history, 0);
+        let next = send(&planner, &history, &[]);
+        assert_eq!(
+            texts(&next),
+            vec!["user: fix the bug", "system: retry", "assistant", "tool"]
+        );
+    }
+
+    #[test]
+    fn a_note_whose_response_changed_is_dropped() {
+        let planner = in_place_planner(TrailingSystemPlacement::InPlace);
+        let mut history = vec![Message::user("fix the bug")];
+        send(&planner, &history, &[note("2,000 tokens left")]);
+        exchange(&mut history, 0);
+        send(&planner, &history, &[]);
+        // History was rewound and regrown with a different response.
+        history.truncate(1);
+        exchange(&mut history, 9);
+        let rewritten = send(&planner, &history, &[]);
+        assert_eq!(
+            texts(&rewritten),
+            vec!["user: fix the bug", "assistant", "tool"]
+        );
+    }
+
+    #[test]
+    fn the_ledger_survives_resume() {
+        let planner = in_place_planner(TrailingSystemPlacement::InPlace);
+        let mut history = vec![Message::user("fix the bug")];
+        send(&planner, &history, &[note("2,000 tokens left")]);
+        exchange(&mut history, 0);
+        let persisted = planner.persisted_sent_notes().expect("a pending note");
+        assert_eq!(
+            persisted.sensitivity,
+            SessionStateSensitivity::Sensitive,
+            "notes may carry sensitive text"
+        );
+
+        let resumed = in_place_planner(TrailingSystemPlacement::InPlace)
+            .fork_session(&agent_runtime_core::ids::SessionId::new("resumed"));
+        assert!(resumed.restore_sent_notes(&persisted));
+        let next = send(&resumed, &history, &[]);
+        assert_eq!(
+            texts(&next),
+            vec![
+                "user: fix the bug",
+                "system: 2,000 tokens left",
+                "assistant",
+                "tool"
+            ]
+        );
+
+        let unknown = VersionedSessionState::new(
+            RegistryRevision::new("sent-notes-state-999"),
+            serde_json::json!({}),
+        );
+        assert!(!resumed.restore_sent_notes(&unknown));
+    }
+
+    #[test]
+    fn a_hoisting_provider_keeps_no_ledger() {
+        let planner = in_place_planner(TrailingSystemPlacement::Hoisted);
+        let mut history = vec![Message::user("fix the bug")];
+        send(&planner, &history, &[note("2,000 tokens left")]);
+        exchange(&mut history, 0);
+        let next = send(&planner, &history, &[note("2,000 tokens left")]);
+        assert_eq!(
+            texts(&next),
+            vec![
+                "user: fix the bug",
+                "assistant",
+                "tool",
+                "system: 2,000 tokens left"
+            ]
+        );
+        assert!(planner.persisted_sent_notes().is_none());
     }
 }
