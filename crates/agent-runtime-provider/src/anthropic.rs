@@ -169,8 +169,10 @@ impl AnthropicConfig {
 
     /// Sets the thinking block prefix-mismatch behavior.
     ///
-    /// Adds the block-binding control and its beta only to requests with an
-    /// explicit reasoning effort or token budget. The default is unset.
+    /// Adds the block-binding control and its beta to requests with an
+    /// explicit reasoning effort or token budget, and to requests for a model
+    /// that thinks by default (as `thinking: {"type": "adaptive"}`) unless
+    /// they force a tool choice. The default is unset.
     pub fn with_thinking_block_binding(mut self, behavior: ThinkingBlockBinding) -> Self {
         self.thinking_block_binding = Some(behavior);
         self
@@ -194,6 +196,49 @@ impl AnthropicConfig {
         self.mid_conversation_system
             .unwrap_or_else(|| model_accepts_mid_conversation_system(self.model.as_str()))
     }
+
+    /// Whether `request` carries the block-binding control. It lives inside
+    /// `thinking`, so it needs either the request's own reasoning control or
+    /// a model that thinks when `thinking` is omitted, where an explicit
+    /// adaptive declaration is the same request. Forced tool choice keeps the
+    /// field absent, as it always has been.
+    fn binds_thinking_blocks(&self, request: &ProviderRequest) -> bool {
+        if self.thinking_block_binding.is_none() {
+            return false;
+        }
+        let controlled = request
+            .reasoning
+            .as_ref()
+            .is_some_and(ReasoningConfig::is_controlling);
+        controlled || self.binds_default_thinking(request)
+    }
+
+    fn binds_default_thinking(&self, request: &ProviderRequest) -> bool {
+        self.thinking_block_binding.is_some()
+            && !request
+                .reasoning
+                .as_ref()
+                .is_some_and(ReasoningConfig::is_controlling)
+            && matches!(request.tool_choice, ToolChoice::Auto | ToolChoice::None)
+            && model_thinks_by_default(self.model.as_str())
+    }
+}
+
+/// Models that think adaptively when `thinking` is omitted and accept an
+/// explicit `{"type": "adaptive"}` as the same request. Every model that runs
+/// the preserved-thinking check is among them.
+fn model_thinks_by_default(model: &str) -> bool {
+    const FAMILIES: &[&str] = &[
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5-5",
+        "claude-fable-5",
+        "claude-mythos-5",
+    ];
+    model
+        .find("claude-")
+        .map(|start| &model[start..])
+        .is_some_and(|id| FAMILIES.iter().any(|family| id.starts_with(family)))
 }
 
 /// Models documented to accept mid-conversation `system` messages without a
@@ -707,6 +752,20 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 }
                 obj.insert("thinking".into(), thinking);
             }
+        }
+        if !obj.contains_key("thinking") && self.config.binds_default_thinking(request) {
+            // The model thinks anyway; declaring the default lets the binding
+            // control ride along, so a changed prefix drops a block instead of
+            // failing an enforced request.
+            obj.insert(
+                "thinking".into(),
+                json!({
+                    "type": "adaptive",
+                    "block_binding": {
+                        "prefix_mismatch_behavior": self.config.thinking_block_binding,
+                    },
+                }),
+            );
         }
         if let Some(structured) = &request.structured_output {
             output_config.insert(
@@ -1661,10 +1720,7 @@ impl<T: HttpTransport> Provider for AnthropicProvider<T> {
                 headers.push((name.clone(), value.clone()));
             }
         }
-        let binding_attached = self.config.thinking_block_binding.is_some()
-            && request.reasoning.as_ref().is_some_and(|reasoning| {
-                reasoning.effort.is_some() || reasoning.max_tokens.is_some()
-            });
+        let binding_attached = self.config.binds_thinking_blocks(&request);
         if binding_attached && !betas.contains(&THINKING_BLOCK_BINDING_BETA) {
             betas.push(THINKING_BLOCK_BINDING_BETA);
         }
@@ -2905,6 +2961,76 @@ mod tests {
                         .any(|beta| beta == THINKING_BLOCK_BINDING_BETA)
                 }));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn default_thinking_models_carry_the_binding_without_a_reasoning_control() {
+        let model = "claude-opus-5-5";
+        let request = ProviderRequest::new(ModelId::new(model), vec![Message::user("hi")]);
+        let unbound =
+            sent_request_with_config(request.clone(), AnthropicConfig::new("http://x/v1", model))
+                .await
+                .unwrap();
+        let payload: Value = serde_json::from_slice(&unbound.body).unwrap();
+        assert!(payload.get("thinking").is_none(), "no binding, no change");
+
+        let bound = sent_request_with_config(
+            request.clone(),
+            AnthropicConfig::new("http://x/v1", model)
+                .with_thinking_block_binding(ThinkingBlockBinding::DropBlock),
+        )
+        .await
+        .unwrap();
+        let payload: Value = serde_json::from_slice(&bound.body).unwrap();
+        assert_eq!(
+            payload["thinking"],
+            json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}})
+        );
+        assert!(payload.get("output_config").is_none());
+        assert!(bound.headers.iter().any(|(name, value)| {
+            name == "anthropic-beta"
+                && value
+                    .split(',')
+                    .any(|beta| beta == THINKING_BLOCK_BINDING_BETA)
+        }));
+
+        let mut forced = request;
+        forced.tools = vec![ToolSchema {
+            name: "read".into(),
+            description: "Read a file".into(),
+            input_schema: json!({"type": "object"}),
+        }];
+        forced.tool_choice = ToolChoice::Required;
+        let recorded = sent_request_with_config(
+            forced,
+            AnthropicConfig::new("http://x/v1", model)
+                .with_thinking_block_binding(ThinkingBlockBinding::DropBlock),
+        )
+        .await
+        .unwrap();
+        let payload: Value = serde_json::from_slice(&recorded.body).unwrap();
+        assert!(
+            payload.get("thinking").is_none(),
+            "forced tool choice stays unbound"
+        );
+    }
+
+    #[test]
+    fn default_thinking_is_inferred_from_the_model_family() {
+        for model in [
+            "claude-opus-5-5",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+            "claude-mythos-5-1",
+        ] {
+            assert!(model_thinks_by_default(model), "{model}");
+        }
+        for model in ["claude-opus-4-8", "claude-haiku-4-5", "claude-test"] {
+            assert!(!model_thinks_by_default(model), "{model}");
         }
     }
 
