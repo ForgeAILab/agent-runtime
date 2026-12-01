@@ -856,7 +856,9 @@ fn first_non_system_index(fragments: &[ContextFragment]) -> Option<usize> {
 /// The tail-lane notes in the system run that closes `fragments`, in
 /// canonical order: what an in-place adapter renders after the newest
 /// message. Empty when the request does not close with a system run after a
-/// non-system message.
+/// non-system message, or when that run also holds a system message from
+/// another lane: the run renders as one message, so a copy of only part of
+/// it would not repeat the bytes the model read.
 pub fn closing_notes(fragments: &[ContextFragment]) -> Vec<&ContextFragment> {
     let mut ordered: Vec<&ContextFragment> = fragments.iter().collect();
     ordered.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
@@ -877,14 +879,18 @@ pub fn closing_notes(fragments: &[ContextFragment]) -> Vec<&ContextFragment> {
     {
         return Vec::new();
     }
-    ordered[start..]
+    let run: Vec<&ContextFragment> = ordered[start..]
         .iter()
         .copied()
-        .filter(|fragment| {
-            fragment.position.lane == crate::fragment::ContextLane::TailContext
-                && rendered_role(fragment) == Some(Role::System)
-        })
-        .collect()
+        .filter(|fragment| rendered_role(fragment) == Some(Role::System))
+        .collect();
+    if run
+        .iter()
+        .any(|fragment| fragment.position.lane != crate::fragment::ContextLane::TailContext)
+    {
+        return Vec::new();
+    }
+    run
 }
 
 fn count_as_u32(count: usize) -> u32 {
@@ -1696,6 +1702,33 @@ mod tests {
     }
 
     #[test]
+    fn a_changing_memory_lane_block_is_unaffected_by_in_place_placement() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let mut fragments = sealed_turn_with_input();
+        // The Memory lane sorts ahead of the conversation, so even an
+        // in-place adapter puts it before history: no history is stable.
+        fragments.push(
+            text_fragment("memory", FragmentKind::Memory, "changing memory")
+                .with_cache_class(CacheClass::NoCache),
+        );
+        let plan = |placement| {
+            ContextPlanner::new(&p, &sizer, policy(100, 0))
+                .with_trailing_system(placement)
+                .plan(fragments.clone())
+                .unwrap()
+        };
+        let in_place = plan(TrailingSystemPlacement::InPlace);
+        assert_eq!(in_place.messages()[1].role, Role::System);
+        let boundary = in_place.cache_boundary().unwrap();
+        assert_eq!(boundary.stable_message_count, 0);
+        assert_eq!(
+            in_place.cache_boundary(),
+            plan(TrailingSystemPlacement::Hoisted).cache_boundary()
+        );
+    }
+
+    #[test]
     fn a_sealed_note_before_its_response_keeps_the_history_boundary() {
         let p = profile(10_000, 10_000, 100);
         let sizer = CharRatioSizer::default();
@@ -1769,6 +1802,16 @@ mod tests {
             "a user message closes it"
         );
         assert!(closing_notes(&[tail_note("alone")]).is_empty());
+
+        // A system message from history in the same run: no partial copy.
+        let mut mixed = sealed_turn_with_input();
+        mixed.push(history_message(
+            3,
+            Message::system("history note"),
+            CacheClass::NoCache,
+        ));
+        mixed.push(tail_note("2,000 tokens left"));
+        assert!(closing_notes(&mixed).is_empty());
     }
 
     #[test]
