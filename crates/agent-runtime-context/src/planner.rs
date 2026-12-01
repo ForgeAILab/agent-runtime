@@ -662,13 +662,15 @@ fn merge_into_messages(
         .iter()
         .take_while(|fragment| fragment.cache_class == crate::fragment::CacheClass::Stable)
         .count();
-    // An adapter that renders the closing system run in place keeps it after
-    // the history, so that run cannot reorder ahead of a stable lane.
-    let in_place_tail_start = match trailing_system {
-        TrailingSystemPlacement::InPlace => trailing_system_start(fragments),
+    // An adapter that renders system messages in place keeps every one after
+    // the first conversation message where it stands, so none of them can
+    // reorder ahead of a stable lane.
+    let first_conversation = match trailing_system {
+        TrailingSystemPlacement::InPlace => first_non_system_index(fragments),
         TrailingSystemPlacement::Hoisted => None,
     };
-    let mut in_place_tail_is_stable = false;
+    let mut last_stable_in_place: Option<usize> = None;
+    let mut last_stable_message: Option<usize> = None;
     let mut stable_instruction_parts = Vec::new();
     let mut changing_instruction_parts = Vec::new();
     for (index, fragment) in fragments.iter().enumerate() {
@@ -713,7 +715,7 @@ fn merge_into_messages(
             continue;
         }
         let stable = index < stable_prefix_len;
-        let in_place_tail = in_place_tail_start.is_some_and(|start| index >= start);
+        let in_place = first_conversation.is_some_and(|first| index > first);
         let cacheable_conversation = matches!(
             fragment.cache_class,
             crate::fragment::CacheClass::Stable | crate::fragment::CacheClass::Ephemeral
@@ -721,10 +723,12 @@ fn merge_into_messages(
             == crate::fragment::ContextLane::Conversation;
         match &fragment.content {
             FragmentContent::Message(message) => {
-                if in_place_tail && message.role == Role::System {
-                    // Rendered after every non-system message: it cannot
-                    // move ahead of stable history and is never marked.
-                    in_place_tail_is_stable |= stable && !message.joined_text().trim().is_empty();
+                if in_place && message.role == Role::System {
+                    // Rendered where it stands: it cannot move ahead of
+                    // stable history and is never marked itself.
+                    if stable && !message.joined_text().trim().is_empty() {
+                        last_stable_in_place = Some(index);
+                    }
                 } else if stable {
                     if message.role == Role::System {
                         if !message.joined_text().trim().is_empty() {
@@ -732,6 +736,7 @@ fn merge_into_messages(
                         }
                     } else {
                         stable_message_count += 1;
+                        last_stable_message = Some(index);
                         if ephemeral_message_open {
                             ephemeral_message_count += 1;
                         }
@@ -749,13 +754,16 @@ fn merge_into_messages(
             }
             FragmentContent::Text(text) => {
                 let role = default_role_for(fragment.kind);
-                if in_place_tail && role == Role::System {
-                    in_place_tail_is_stable |= stable && !text.trim().is_empty();
+                if in_place && role == Role::System {
+                    if stable && !text.trim().is_empty() {
+                        last_stable_in_place = Some(index);
+                    }
                 } else if stable && !text.trim().is_empty() {
                     if role == Role::System {
                         stable_system_block_count += 1;
                     } else {
                         stable_message_count += 1;
+                        last_stable_message = Some(index);
                         if ephemeral_message_open {
                             ephemeral_message_count += 1;
                         }
@@ -776,16 +784,18 @@ fn merge_into_messages(
     }
 
     // Anthropic moves all tools before system and all system blocks before
-    // ordinary history (except a closing run its contract renders in place).
-    // If that reordering would force any changing item ahead of a nominally
-    // stable later lane, no marker can represent the complete CacheIdentity.
-    // Fail closed for the whole request rather than marking a smaller prefix
-    // while attaching the larger identity. A stable in-place note would sit
-    // inside the identity's prefix but is never marked, so it fails closed
-    // too.
+    // ordinary history (except those its contract renders in place). If that
+    // reordering would force any changing item ahead of a nominally stable
+    // later lane, no marker can represent the complete CacheIdentity. Fail
+    // closed for the whole request rather than marking a smaller prefix while
+    // attaching the larger identity. A stable in-place note that no stable
+    // message follows would sit inside the identity's prefix past the last
+    // marker, so it fails closed too.
+    let unmarked_stable_note = last_stable_in_place
+        .is_some_and(|note| last_stable_message.is_none_or(|message| note > message));
     let boundary_is_exact = !(changing_system_block && stable_message_count > 0)
         && !(changing_tool && (stable_system_block_count > 0 || stable_message_count > 0))
-        && !in_place_tail_is_stable;
+        && !unmarked_stable_note;
     if !boundary_is_exact {
         stable_tool_count = 0;
         stable_system_block_count = 0;
@@ -817,38 +827,64 @@ fn merge_into_messages(
     (messages, boundary)
 }
 
-/// The index of the first fragment in the system-role run that closes the
-/// request after at least one non-system message. Instruction and tool
-/// fragments render elsewhere and are skipped, as are empty system texts,
-/// which no adapter renders.
-fn trailing_system_start(fragments: &[ContextFragment]) -> Option<usize> {
-    let mut start = None;
-    for (index, fragment) in fragments.iter().enumerate().rev() {
-        if is_instruction_kind(fragment.kind) {
-            continue;
-        }
-        let role = match &fragment.content {
-            FragmentContent::Tool(_) => continue,
-            FragmentContent::Message(message) => {
-                if message.role == Role::System && message.joined_text().trim().is_empty() {
-                    continue;
-                }
-                message.role
-            }
-            FragmentContent::Text(text) => {
-                let role = default_role_for(fragment.kind);
-                if role == Role::System && text.trim().is_empty() {
-                    continue;
-                }
-                role
-            }
-        };
-        match role {
-            Role::System => start = Some(index),
-            Role::User | Role::Tool | Role::Assistant => return start,
+/// The role a fragment renders as, or `None` for instruction and tool
+/// fragments (which render elsewhere) and empty system texts (which no
+/// adapter renders).
+fn rendered_role(fragment: &ContextFragment) -> Option<Role> {
+    if is_instruction_kind(fragment.kind) {
+        return None;
+    }
+    match &fragment.content {
+        FragmentContent::Tool(_) => None,
+        FragmentContent::Message(message) => (message.role != Role::System
+            || !message.joined_text().trim().is_empty())
+        .then_some(message.role),
+        FragmentContent::Text(text) => {
+            let role = default_role_for(fragment.kind);
+            (role != Role::System || !text.trim().is_empty()).then_some(role)
         }
     }
-    None
+}
+
+/// The index of the first fragment that renders a non-system message.
+fn first_non_system_index(fragments: &[ContextFragment]) -> Option<usize> {
+    fragments
+        .iter()
+        .position(|fragment| rendered_role(fragment).is_some_and(|role| role != Role::System))
+}
+
+/// The tail-lane notes in the system run that closes `fragments`, in
+/// canonical order: what an in-place adapter renders after the newest
+/// message. Empty when the request does not close with a system run after a
+/// non-system message.
+pub fn closing_notes(fragments: &[ContextFragment]) -> Vec<&ContextFragment> {
+    let mut ordered: Vec<&ContextFragment> = fragments.iter().collect();
+    ordered.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    let mut start = None;
+    for (index, fragment) in ordered.iter().enumerate().rev() {
+        match rendered_role(fragment) {
+            None => {}
+            Some(Role::System) => start = Some(index),
+            Some(_) => break,
+        }
+    }
+    let Some(start) = start else {
+        return Vec::new();
+    };
+    if !ordered[..start]
+        .iter()
+        .any(|fragment| rendered_role(fragment).is_some_and(|role| role != Role::System))
+    {
+        return Vec::new();
+    }
+    ordered[start..]
+        .iter()
+        .copied()
+        .filter(|fragment| {
+            fragment.position.lane == crate::fragment::ContextLane::TailContext
+                && rendered_role(fragment) == Some(Role::System)
+        })
+        .collect()
 }
 
 fn count_as_u32(count: usize) -> u32 {
@@ -1630,24 +1666,109 @@ mod tests {
     }
 
     #[test]
-    fn a_system_note_before_the_last_user_message_still_clears_the_boundary() {
+    fn a_note_between_history_messages_is_in_place_too() {
         let p = profile(10_000, 10_000, 100);
         let sizer = CharRatioSizer::default();
         let mut fragments = sealed_turn_with_input();
+        // Sorts after the sealed answer and before the new input.
         fragments.insert(
             3,
             text_fragment("memory-note", FragmentKind::Memory, "changing note")
                 .with_position(ContextPosition::new(ContextLane::Conversation, 1))
                 .with_cache_class(CacheClass::NoCache),
         );
+        let in_place = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments.clone())
+            .unwrap();
+        assert_eq!(
+            in_place.cache_boundary(),
+            Some(ProviderCacheBoundary::new(0, 1, 2))
+        );
+        assert_eq!(in_place.messages()[3].role, Role::System);
+        let hoisted = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            hoisted.cache_boundary(),
+            Some(ProviderCacheBoundary::default())
+        );
+    }
+
+    #[test]
+    fn a_sealed_note_before_its_response_keeps_the_history_boundary() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let note = |id: &str, sequence: u64, priority: i32, class: CacheClass| {
+            text_fragment(id, FragmentKind::Continuation, "2,000 tokens left")
+                .with_position(ContextPosition::new(ContextLane::Conversation, sequence))
+                .with_priority(priority)
+                .with_cache_class(class)
+        };
+        let fragments = vec![
+            text_fragment("sys", FragmentKind::SystemInstruction, "stable policy"),
+            history_message(0, Message::user("question"), CacheClass::Stable),
+            note("sent-note:1:0", 0, 1, CacheClass::Stable),
+            history_message(
+                1,
+                Message::text(Role::Assistant, "answer"),
+                CacheClass::Stable,
+            ),
+            history_message(2, Message::user("next question"), CacheClass::Ephemeral),
+        ];
         let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
             .with_trailing_system(TrailingSystemPlacement::InPlace)
             .plan(fragments)
             .unwrap();
         assert_eq!(
             plan.cache_boundary(),
-            Some(ProviderCacheBoundary::default())
+            Some(ProviderCacheBoundary::new(0, 1, 2)),
+            "the note is not a system block and the sealed answer still marks"
         );
+        let roles: Vec<Role> = plan.messages().iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                Role::System,
+                Role::User,
+                Role::System,
+                Role::Assistant,
+                Role::User
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_notes_are_the_tail_system_run_after_the_conversation() {
+        let mut fragments = sealed_turn_with_input();
+        fragments.push(tail_note("2,000 tokens left"));
+        fragments.push(
+            text_fragment("plan", FragmentKind::Continuation, "plan: step 2")
+                .with_position(ContextPosition::new(ContextLane::TailContext, 1)),
+        );
+        let ids: Vec<&str> = closing_notes(&fragments)
+            .iter()
+            .map(|fragment| fragment.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["budget", "plan"]);
+
+        let mut steered = sealed_turn_with_input();
+        steered.push(tail_note("2,000 tokens left"));
+        steered.push(
+            ContextFragment::new(
+                "tail:user",
+                FragmentKind::Continuation,
+                FragmentSource::Host,
+                RegistryRevision::new("1"),
+                FragmentContent::Message(Message::user("tail reminder")),
+            )
+            .with_position(ContextPosition::new(ContextLane::TailContext, 1)),
+        );
+        assert!(
+            closing_notes(&steered).is_empty(),
+            "a user message closes it"
+        );
+        assert!(closing_notes(&[tail_note("alone")]).is_empty());
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub use fragment::{
 };
 pub use image_projection::{ImageProjectionReport, ImageWindow};
 pub use plan::{ContextPlan, PlanInputs, PlanSegment};
-pub use planner::{Compactor, ContextPlanner};
+pub use planner::{Compactor, ContextPlanner, closing_notes};
 pub use prompt::{
     BudgetedFileSection, FileSection, FnSection, PromptSection, SectionBuilder, StaticSection,
     SystemPromptBuilder, budgeted_content, format_section_block,
