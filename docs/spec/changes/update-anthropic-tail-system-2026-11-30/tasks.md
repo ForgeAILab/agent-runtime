@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-01T04:44:46Z
-updated_at: 2026-12-01T08:15:15Z
+updated_at: 2026-12-01T09:28:12Z
 completed_at: 2026-12-01T08:15:15Z
 ---
 
@@ -13,7 +13,7 @@ completed_at: 2026-12-01T08:15:15Z
 
 - [x] 2.1 Carry the placement into `ContextPlanner::plan` from `plan_with_cache_and_revisions`.
 - [x] 2.2 With `InPlace`, keep the boundary exact for a changing system block that trails every non-system message after a user or tool-result message; never count it as stable.
-- [x] 2.3 Unit tests: trailing note keeps history and rolling markers; Memory-lane changing block and changing instructions still zero the boundary; `Hoisted` behaves as before.
+- [x] 2.3 Unit tests: trailing note keeps history and rolling markers; a changing Memory-lane block bounds the prefix exactly as under `Hoisted`; changing instructions still zero the boundary; `Hoisted` behaves as before.
 
 ## 3. Anthropic adapter
 

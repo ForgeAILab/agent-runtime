@@ -24,3 +24,16 @@ markers SHALL address canonical message positions and MUST NOT be placed on a
 - **GIVEN** a system message between a tool result and a user message
 - **WHEN** the adapter serializes the request
 - **THEN** the note is a `<system-reminder>` block at the end of the tool-result message
+
+### Requirement: In-place adapters keep a kept note's position and bytes
+
+Every adapter that declares in-place trailing system placement SHALL render a
+system message between conversation messages at that position, with the same
+bytes it renders when the message closes the request. Responses and Chat
+Completions SHALL render it as a `system` message.
+
+#### Scenario: A kept note on Responses
+
+- **GIVEN** a note that closed request A after the user message
+- **WHEN** request B carries it before A's response
+- **THEN** B's input begins with A's input unchanged

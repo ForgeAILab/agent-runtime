@@ -1,7 +1,7 @@
 ---
 created_at: 2026-12-01T07:01:57Z
-updated_at: 2026-12-01T07:58:25Z
-completed_at:
+updated_at: 2026-12-01T09:28:13Z
+completed_at: 2026-12-01T09:28:13Z
 ---
 
 ## 1. Context planner
@@ -23,9 +23,10 @@ completed_at:
 
 - [x] 3.1 Render mid-history system runs in place (system message, appended reminder, or user reminder) and map markers by canonical position.
 - [x] 3.2 Unit tests: identical bytes for a note when closing and when in history; markers skip system messages; reminder forms.
+- [x] 3.3 Responses, Chat Completions and Smith's ChatGPT adapter render a kept note at the same position and bytes (wire tests); `TrailingSystemPlacement::InPlace` documents the wider contract.
 
 ## 4. Verification
 
 - [x] 4.1 Workspace tests and clippy (2,462 passed, clippy clean).
 - [x] 4.2 Live probe (Opus 5.5, 2026-12-01): a thinking block produced after a note kept in place replays with no `input_transformations` for the system-message, appended-reminder and continuation forms; a moved note gave 400 / `thinking_dropped`.
-- [ ] 4.3 Three-turn Opus 5.5 canary: no `removed … sent-note` divergence and a cache read on the first request after each resume.
+- [x] 4.3 Three-turn Opus 5.5 canary: no `removed … sent-note` divergence and a cache read on the first request after each resume (rerun 2026-12-01: 2K uncached, 96.2% read, $0.98; turn 3 resumed reading 49.3K with `sent-note:23:0000` in place; the budget notice did not fire).

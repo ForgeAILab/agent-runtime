@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-01T04:44:46Z
-updated_at: 2026-12-01T08:15:15Z
+updated_at: 2026-12-01T09:28:12Z
 ---
 
 # Keep Anthropic cache markers when a system note trails the conversation

@@ -11,7 +11,9 @@ mid-conversation system messages, and otherwise text blocks wrapped in
 `<system-reminder>` appended to that user message. After an assistant message
 it SHALL be a user message of `<system-reminder>` text blocks, so the request
 never ends with an assistant message. A host MAY override the model inference.
-System messages anywhere else SHALL stay in the top-level `system` field. The
+System messages before the first conversation message SHALL stay in the
+top-level `system` field; system messages between conversation messages are
+covered by `keep-sent-notes-in-place`, released with this change. The
 adapter MUST NOT place a cache marker on the rendered note. Adapters that
 render every system message where it stands (Responses, Chat Completions)
 SHALL declare the same placement.
@@ -42,8 +44,8 @@ SHALL declare the same placement.
   a `<system-reminder>` text block
 - **AND** the top-level `system` field does not contain it
 
-#### Scenario: A system note between user messages
+#### Scenario: A leading system message stays in the system field
 
-- **GIVEN** a request with a system note followed by another user message
+- **GIVEN** a request that starts with a system message before any user message
 - **WHEN** the adapter serializes the request
-- **THEN** the note is placed in the top-level `system` field
+- **THEN** that message is in the top-level `system` field
