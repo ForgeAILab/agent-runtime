@@ -20,14 +20,14 @@
 //! reasoning part is omitted on replay, because Anthropic rejects thinking
 //! blocks without their integrity signature.
 //!
-//! System placement: a run of `Role::System` messages that closes the request
-//! stays in place. After a user or tool-result message it becomes one
-//! mid-conversation `system` message on models that accept one, and
-//! `<system-reminder>` text blocks of that user message otherwise. After an
-//! assistant message it becomes a user message of `<system-reminder>` blocks,
-//! since current models reject a request that ends with an assistant message
-//! (prefill). Every other `Role::System` message is folded, in order, into the
-//! request's top-level `system` field. The cache contract declares this
+//! System placement: `Role::System` messages before the first conversation
+//! message are folded, in order, into the top-level `system` field. Every
+//! later run stays where it stands (see `place_system_run`): a mid-conversation
+//! `system` message after a user or tool-result message on models that accept
+//! one, `<system-reminder>` text blocks of that user message otherwise, and a
+//! user message of `<system-reminder>` blocks after an assistant message, since
+//! current models reject a request that ends with an assistant message
+//! (prefill). The cache contract declares this
 //! ([`TrailingSystemPlacement::InPlace`]) so the planner keeps the history
 //! marker when such a note changes.
 
@@ -258,20 +258,66 @@ fn model_accepts_mid_conversation_system(model: &str) -> bool {
         .is_some_and(|id| FAMILIES.iter().any(|family| id.starts_with(family)))
 }
 
-/// The index of the first message in the system run that closes `messages`
-/// after at least one non-system message. Empty system messages render
-/// nowhere and are skipped. The context planner applies the same rule to
-/// fragments when the contract declares [`TrailingSystemPlacement::InPlace`].
-fn trailing_system_start(messages: &[Message]) -> Option<usize> {
-    let mut start = None;
-    for (index, message) in messages.iter().enumerate().rev() {
-        match message.role {
-            Role::System if message.joined_text().trim().is_empty() => {}
-            Role::System => start = Some(index),
-            Role::User | Role::Tool | Role::Assistant => return start,
+/// Renders one run of in-place system messages after the wire messages so
+/// far. `next` is the role of the canonical message that follows the run, or
+/// `None` when the run closes the request; the form depends only on the
+/// neighbours, so a note that closed one request renders the same bytes when
+/// the response follows it on the next.
+///
+/// - After a user message (tool results included), when the model accepts
+///   mid-conversation system messages and an assistant message or nothing
+///   follows: one `system` message.
+/// - After a user message otherwise: `<system-reminder>` blocks appended to
+///   that message.
+/// - After an assistant message whose tool use the next message answers: the
+///   reminders follow those tool results, which must come first.
+/// - Otherwise (after an assistant message, or first): a user message of
+///   `<system-reminder>` blocks, since a request may not end with an
+///   assistant message and a system message must follow a user one.
+fn place_system_run(
+    messages: &mut Vec<Value>,
+    run: Vec<String>,
+    next: Option<Role>,
+    accepts_system: bool,
+    deferred: &mut Vec<String>,
+) {
+    match messages.last_mut() {
+        Some(previous) if previous["role"] == "user" => {
+            if accepts_system && matches!(next, None | Some(Role::Assistant)) {
+                // The documented form is plain-string content.
+                messages.push(json!({"role": "system", "content": run.join("\n\n")}));
+            } else {
+                append_reminders(previous, &run);
+            }
+        }
+        Some(previous)
+            if previous["role"] == "assistant"
+                && next == Some(Role::Tool)
+                && previous["content"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|block| block["type"] == "tool_use")
+                }) =>
+        {
+            deferred.extend(run);
+        }
+        _ => {
+            let reminders: Vec<Value> = run.iter().map(|text| system_reminder(text)).collect();
+            messages.push(json!({"role": "user", "content": reminders}));
         }
     }
-    None
+}
+
+/// Appends `<system-reminder>` blocks to a user wire message.
+fn append_reminders(message: &mut Value, run: &[String]) {
+    if let Some(text) = message
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        message["content"] = json!([{"type": "text", "text": text}]);
+    }
+    if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
+        blocks.extend(run.iter().map(|text| system_reminder(text)));
+    }
 }
 
 /// Wraps a system note that must travel inside a user message.
@@ -466,12 +512,21 @@ impl<T: HttpTransport> AnthropicProvider<T> {
         validate_cacheable_messages(request)?;
         validate_images(&request.messages)?;
         let mut system_parts: Vec<String> = Vec::new();
-        // The system run that closes the request after a user or tool-result
-        // message stays there (the contract declares `InPlace`), so a
-        // changing note does not rewrite the prompt ahead of the history.
-        let tail_start = trailing_system_start(&request.messages);
-        let mut tail_parts: Vec<String> = Vec::new();
+        // System messages after the first conversation message stay where
+        // they stand (the contract declares `InPlace`): a changing note never
+        // rewrites the prompt ahead of the history, and a note that closed one
+        // request renders the same bytes where it sits on the next.
+        let first_conversation = request
+            .messages
+            .iter()
+            .position(|message| message.role != Role::System);
+        let accepts_system = self.config.accepts_mid_conversation_system();
+        let mut run: Vec<String> = Vec::new();
+        let mut deferred: Vec<String> = Vec::new();
+        let mut in_place_count = 0usize;
         let mut messages = Vec::new();
+        // The wire index of each canonical non-system message, for markers.
+        let mut canonical_wire: Vec<Option<usize>> = Vec::new();
         let ephemeral_canonical_limit = request
             .cache_boundary
             .map_or(0, |boundary| boundary.ephemeral_message_count as usize);
@@ -481,28 +536,42 @@ impl<T: HttpTransport> AnthropicProvider<T> {
             if msg.role == Role::System {
                 let text = msg.joined_text();
                 if !text.trim().is_empty() {
-                    if tail_start.is_some_and(|start| index >= start) {
-                        tail_parts.push(text);
+                    if first_conversation.is_some_and(|first| index > first) {
+                        in_place_count += 1;
+                        run.push(text);
                     } else {
                         system_parts.push(text);
                     }
                 }
                 continue;
             }
+            if !run.is_empty() {
+                place_system_run(
+                    &mut messages,
+                    std::mem::take(&mut run),
+                    Some(msg.role),
+                    accepts_system,
+                    &mut deferred,
+                );
+            }
             let within_ephemeral = canonical_non_system_seen < ephemeral_canonical_limit;
             canonical_non_system_seen += 1;
-            if let Some(wire) = to_anthropic_message(msg) {
+            if let Some(mut wire) = to_anthropic_message(msg) {
+                if !deferred.is_empty() && wire["role"] == "user" {
+                    append_reminders(&mut wire, &std::mem::take(&mut deferred));
+                }
                 messages.push(wire);
+                canonical_wire.push(Some(messages.len() - 1));
                 if within_ephemeral {
                     rolling_wire_end = messages.len();
                 }
+            } else {
+                canonical_wire.push(None);
             }
         }
-        // Every message before the run may render to nothing; a request
-        // without messages keeps the note in the top-level field.
-        if !tail_parts.is_empty() && messages.is_empty() {
-            system_parts.append(&mut tail_parts);
-        }
+        // What is left closes the request; it is placed after the markers.
+        let mut tail_parts = std::mem::take(&mut deferred);
+        tail_parts.append(&mut run);
 
         let max_tokens = request
             .max_output_tokens
@@ -564,10 +633,15 @@ impl<T: HttpTransport> AnthropicProvider<T> {
         // marker. A changing tail may intentionally contain content this
         // adapter omits; that omission must not move the marker off the
         // already-validated stable message.
-        let message_lane_complete = messages.len()
-            >= request
-                .cache_boundary
-                .map_or(0, |boundary| boundary.stable_message_count as usize);
+        let stable_count = request
+            .cache_boundary
+            .map_or(0, |boundary| boundary.stable_message_count as usize);
+        let message_lane_complete = canonical_wire
+            .get(..stable_count)
+            .is_some_and(|stable| stable.iter().all(Option::is_some));
+        let stable_wire_index = stable_count
+            .checked_sub(1)
+            .and_then(|index| canonical_wire.get(index).copied().flatten());
         let system_lane_complete = request
             .messages
             .iter()
@@ -575,7 +649,7 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 message.role == Role::System && !message.joined_text().trim().is_empty()
             })
             .count()
-            == system_parts.len() + tail_parts.len();
+            == system_parts.len() + in_place_count;
 
         if let Some(boundary) = request.cache_boundary {
             let mut marked = false;
@@ -584,8 +658,9 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 // the last non-empty lane is therefore the exact marker
                 // target. Counts are planner-owned and contain no content.
                 if boundary.stable_message_count > 0 && message_lane_complete {
-                    let index = boundary.stable_message_count as usize - 1;
-                    if let Some(message) = messages.get_mut(index) {
+                    if let Some(message) =
+                        stable_wire_index.and_then(|index| messages.get_mut(index))
+                    {
                         mark_message(message);
                         marked = true;
                     }
@@ -631,7 +706,7 @@ impl<T: HttpTransport> AnthropicProvider<T> {
             // TailContext/NoCache tail) when the contract provides breakpoint
             // headroom. This keeps intra-turn tool loops cached across steps
             // while preserving the primary stable-prefix breakpoint.
-            let stable_wire_end = boundary.stable_message_count as usize;
+            let stable_wire_end = stable_wire_index.map_or(0, |index| index + 1);
             if max_breakpoints >= 2
                 && marked
                 && boundary.ephemeral_message_count > boundary.stable_message_count
@@ -639,7 +714,8 @@ impl<T: HttpTransport> AnthropicProvider<T> {
             {
                 let end = rolling_wire_end.min(messages.len());
                 for message in messages[stable_wire_end..end].iter_mut().rev() {
-                    if mark_message(message) {
+                    // A mid-conversation system message is never marked.
+                    if message["role"] != "system" && mark_message(message) {
                         break;
                     }
                 }
@@ -688,35 +764,16 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 }
             }
         }
-        // The closing system note goes on after every marker is placed, so no
-        // marker lands on it and every marked block precedes it.
+        // The closing run goes on after every marker is placed, so no marker
+        // lands on it and every marked block precedes it.
         if !tail_parts.is_empty() {
-            let after_user = messages
-                .last()
-                .is_some_and(|message: &Value| message["role"] == "user");
-            if !after_user {
-                // A mid-conversation system message must follow a user
-                // message, and a request may not end with an assistant one.
-                let reminders: Vec<Value> = tail_parts
-                    .iter()
-                    .map(|text| system_reminder(text))
-                    .collect();
-                messages.push(json!({"role": "user", "content": reminders}));
-            } else if self.config.accepts_mid_conversation_system() {
-                // The documented form is plain-string content.
-                messages.push(json!({"role": "system", "content": tail_parts.join("\n\n")}));
-            } else if let Some(last) = messages.last_mut() {
-                if let Some(text) = last
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                {
-                    last["content"] = json!([{"type": "text", "text": text}]);
-                }
-                if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
-                    blocks.extend(tail_parts.iter().map(|text| system_reminder(text)));
-                }
-            }
+            place_system_run(
+                &mut messages,
+                tail_parts,
+                None,
+                accepts_system,
+                &mut Vec::new(),
+            );
         }
         // The initial payload is assembled before marker placement so the
         // lane logic can work on neutral `Value`s. Replace its message array
@@ -3900,21 +3957,148 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_system_note_between_user_messages_stays_in_the_system_field() {
+    async fn a_system_note_between_user_messages_joins_the_first_one() {
         let model = "claude-opus-5-5";
         let request = ProviderRequest::new(
             ModelId::new(model),
             vec![
                 Message::user("question"),
-                Message::system("hoisted note"),
-                Message::user("tail reminder"),
+                Message::system("in-place note"),
+                Message::user("follow-up"),
             ],
         );
         let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
             .await
             .expect("representable");
-        assert!(payload["system"].to_string().contains("hoisted note"));
-        assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+        assert!(payload.get("system").is_none());
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages[0]["content"],
+            json!([
+                {"type": "text", "text": "question"},
+                {"type": "text", "text": "<system-reminder>\nin-place note\n</system-reminder>"},
+            ])
+        );
+        assert_eq!(messages[1]["content"], "follow-up");
+    }
+
+    #[tokio::test]
+    async fn a_note_renders_the_same_bytes_closing_and_in_history() {
+        for model in ["claude-opus-5-5", "claude-sonnet-5"] {
+            let closing = tool_loop_with_note(model, "2,000 tokens left")
+                .with_cache_boundary(ProviderCacheBoundary::default());
+            let mut next = closing.clone();
+            next.messages
+                .push(Message::assistant(vec![ContentPart::text("done")]));
+            next.messages.push(Message::user("thanks"));
+            let first =
+                sent_payload_with_config(closing, AnthropicConfig::new("http://x/v1", model))
+                    .await
+                    .expect("representable");
+            let second = sent_payload_with_config(next, AnthropicConfig::new("http://x/v1", model))
+                .await
+                .expect("representable");
+            let first = first["messages"].as_array().unwrap();
+            let second = second["messages"].as_array().unwrap();
+            assert_eq!(&second[..first.len()], &first[..], "{model}");
+            assert_eq!(second[first.len()]["role"], "assistant", "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_note_after_a_tool_use_follows_its_tool_results() {
+        let model = "claude-opus-5-5";
+        let request = ProviderRequest::new(
+            ModelId::new(model),
+            vec![
+                Message::user("fix bug"),
+                Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    arguments: json!({"path": "a.rs"}),
+                })]),
+                Message::system("between call and result"),
+                Message::tool_result(ToolResultBlock {
+                    call_id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    content: vec![ContentPart::text("file contents")],
+                    is_error: false,
+                }),
+            ],
+        );
+        let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
+            .await
+            .expect("representable");
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        let blocks = messages[2]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "tool_result", "tool results come first");
+        assert_eq!(
+            blocks[1]["text"],
+            "<system-reminder>\nbetween call and result\n</system-reminder>"
+        );
+    }
+
+    #[tokio::test]
+    async fn markers_follow_canonical_positions_past_in_place_notes() {
+        let model = "claude-opus-5-5";
+        let request = ProviderRequest::new(
+            ModelId::new(model),
+            vec![
+                Message::system("stable system"),
+                Message::user("earlier question"),
+                Message::system("sent note"),
+                Message::assistant(vec![ContentPart::text("earlier answer")]),
+                Message::user("fix bug"),
+                Message::system("second note"),
+                Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    arguments: json!({"path": "a.rs"}),
+                })]),
+                Message::tool_result(ToolResultBlock {
+                    call_id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    content: vec![ContentPart::text("file contents")],
+                    is_error: false,
+                }),
+            ],
+        )
+        .with_cache_boundary(ProviderCacheBoundary::new(0, 1, 2).with_ephemeral_message_count(5));
+        let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
+            .await
+            .expect("representable");
+        let messages = payload["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            vec![
+                "user",
+                "system",
+                "assistant",
+                "user",
+                "system",
+                "assistant",
+                "user"
+            ]
+        );
+        // The stable marker lands on the sealed answer (canonical message 2).
+        assert_eq!(
+            messages[2]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(!messages[1].to_string().contains("cache_control"));
+        assert!(!messages[4].to_string().contains("cache_control"));
+        // The rolling marker lands on the tool result, the newest message.
+        assert_eq!(
+            messages[6]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(payload["system"].as_array().unwrap().len(), 1);
     }
 
     #[test]
