@@ -199,14 +199,14 @@ struct StagedPlanState {
     notes: Option<SentNotes>,
 }
 
-/// One note as it closed a request.
+/// One note as it closed a request. Only `Public` notes are kept, so the
+/// record is safe for any session store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct SentNote {
     /// The contributing fragment's id.
     id: FragmentId,
     kind: FragmentKind,
     content: FragmentContent,
-    sensitivity: Sensitivity,
 }
 
 /// The notes that closed one request, kept before the response to it.
@@ -618,6 +618,10 @@ impl RunPlanner {
         )
     }
     /// The sent-note ledger as session state, or `None` while it is empty.
+    ///
+    /// It holds only `Public` notes, so it is redaction-safe: a host whose
+    /// ordinary store keeps no sensitive state still hands it back on resume.
+    /// Losing it would cost a cache rewrite from the earliest kept note.
     pub(crate) fn persisted_sent_notes(&self) -> Option<VersionedSessionState> {
         let ledger = self.sent_notes.lock().expect("sent notes lock poisoned");
         (!ledger.is_empty()).then(|| {
@@ -625,6 +629,7 @@ impl RunPlanner {
                 RegistryRevision::new(SENT_NOTES_STATE_REVISION),
                 serde_json::to_value(&*ledger).expect("sent notes are JSON serializable"),
             )
+            .redaction_safe()
         })
     }
 
@@ -699,7 +704,7 @@ impl RunPlanner {
                 // index) and ahead of the response's own sequence.
                 .with_priority(entry.position as i32)
                 .with_cache_class(class)
-                .with_sensitivity(note.sensitivity);
+                .with_sensitivity(Sensitivity::Public);
                 if let Some(group) = &group {
                     fragment = fragment.in_conversation_group(group.clone());
                 }
@@ -1075,19 +1080,26 @@ impl RunPlanner {
             .values()
             .map(|&tokens| u64::from(tokens))
             .sum();
+        // The closing run renders as one message, so it is kept whole or not
+        // at all: a run with a note that is not `Public` moves as before.
         let notes = notes_in_place
-            .then(|| {
-                agent_runtime_context::closing_notes(sent)
+            .then(|| agent_runtime_context::closing_notes(sent))
+            .filter(|notes| {
+                !notes.is_empty()
+                    && notes
+                        .iter()
+                        .all(|fragment| fragment.sensitivity == Sensitivity::Public)
+            })
+            .map(|notes| {
+                notes
                     .into_iter()
                     .map(|fragment| SentNote {
                         id: fragment.id.clone(),
                         kind: fragment.kind,
                         content: fragment.content.clone(),
-                        sensitivity: fragment.sensitivity,
                     })
                     .collect::<Vec<_>>()
             })
-            .filter(|notes| !notes.is_empty())
             .map(|notes| SentNotes {
                 position: history_index_offset.saturating_add(history.len()),
                 response: None,
@@ -3422,6 +3434,7 @@ mod tests {
         )
         .with_position(ContextPosition::new(ContextLane::TailContext, 0))
         .with_cache_class(CacheClass::Ephemeral)
+        .with_sensitivity(Sensitivity::Public)
     }
 
     fn exchange(history: &mut Vec<Message>, step: usize) {
@@ -3549,8 +3562,8 @@ mod tests {
         let persisted = planner.persisted_sent_notes().expect("a pending note");
         assert_eq!(
             persisted.sensitivity,
-            SessionStateSensitivity::Sensitive,
-            "notes may carry sensitive text"
+            SessionStateSensitivity::RedactionSafe,
+            "only public notes are kept"
         );
 
         let resumed = in_place_planner(TrailingSystemPlacement::InPlace)
@@ -3572,6 +3585,37 @@ mod tests {
             serde_json::json!({}),
         );
         assert!(!resumed.restore_sent_notes(&unknown));
+    }
+
+    #[test]
+    fn a_closing_run_with_a_note_that_is_not_public_is_not_kept() {
+        let planner = in_place_planner(TrailingSystemPlacement::InPlace);
+        let mut history = vec![Message::user("fix the bug")];
+        let progress = ContextFragment::new(
+            "harness:goal-progress",
+            FragmentKind::Continuation,
+            FragmentSource::Host,
+            RegistryRevision::new("progress-1"),
+            FragmentContent::Text("<goal_progress>{}</goal_progress>".into()),
+        )
+        .with_position(ContextPosition::new(ContextLane::TailContext, 1))
+        .with_cache_class(CacheClass::NoCache)
+        .with_sensitivity(Sensitivity::Sensitive);
+        let first = send(
+            &planner,
+            &history,
+            &[note("2,000 tokens left"), progress.clone()],
+        );
+        assert_eq!(first.len(), 3, "both notes close the first request");
+        exchange(&mut history, 0);
+        // Neither note is kept: keeping only the public one would change the
+        // bytes at the place the run was read.
+        let next = send(&planner, &history, &[note("2,000 tokens left"), progress]);
+        assert_eq!(
+            texts(&next)[..3],
+            ["user: fix the bug", "assistant", "tool"]
+        );
+        assert!(planner.persisted_sent_notes().is_none());
     }
 
     #[test]
