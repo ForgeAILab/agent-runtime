@@ -1213,6 +1213,9 @@ fn reconcile_cache_capability(
     }
 
     let mut contract = requested.contract.clone();
+    // Placement describes the adapter's wire rendering, which only the
+    // provider knows; a host declaration cannot change it.
+    contract.trailing_system = actual_contract.trailing_system;
     let exact_provider_metadata = requested.contract.retention == actual_contract.retention
         && requested.contract.key_revision == actual_contract.key_revision;
     if !exact_provider_metadata {
@@ -1751,6 +1754,57 @@ mod tests {
         let reconciled = reconcile_cache_capability(requested, "fake", Some(actual));
         assert!(reconciled.resource_identity.is_none());
         assert!(reconciled.contract.resource_operations.is_empty());
+    }
+
+    #[test]
+    fn cache_reconciliation_takes_trailing_system_placement_from_the_provider() {
+        use agent_runtime_core::provider::TrailingSystemPlacement;
+
+        let contract = ProviderCacheContract {
+            behavior: ProviderCacheBehavior::ExplicitBreakpoint { max_breakpoints: 4 },
+            ..ProviderCacheContract::default()
+        };
+        let actual = |placement| Capabilities {
+            cache: true,
+            prompt_cache: agent_runtime_core::provider::PromptCacheControl::Explicit {
+                max_breakpoints: 4,
+            },
+            cache_contract: Some(ProviderCacheContract {
+                trailing_system: placement,
+                ..contract.clone()
+            }),
+            ..Capabilities::basic_streaming()
+        };
+        let requested = |placement| {
+            ProviderCacheCapability::from_contract(
+                RegistryRevision::new("host-cache-1"),
+                "fake",
+                ProviderCacheContract {
+                    trailing_system: placement,
+                    ..contract.clone()
+                },
+            )
+        };
+
+        let reconciled = reconcile_cache_capability(
+            requested(TrailingSystemPlacement::Hoisted),
+            "fake",
+            Some(actual(TrailingSystemPlacement::InPlace)),
+        );
+        assert_eq!(
+            reconciled.contract.trailing_system,
+            TrailingSystemPlacement::InPlace
+        );
+        let reconciled = reconcile_cache_capability(
+            requested(TrailingSystemPlacement::InPlace),
+            "fake",
+            Some(actual(TrailingSystemPlacement::Hoisted)),
+        );
+        assert_eq!(
+            reconciled.contract.trailing_system,
+            TrailingSystemPlacement::Hoisted,
+            "a host cannot declare a rendering the adapter does not perform"
+        );
     }
 
     #[test]

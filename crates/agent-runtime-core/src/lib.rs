@@ -53,6 +53,7 @@ pub mod cache {
         CacheRefreshCause, CacheResourceIdentity, CacheResourceOperationKind,
         CacheResourceOperationRequest, CacheResourceOperationResult, ProviderAttemptPurpose,
         ProviderCacheBehavior, ProviderCacheContract, SyntheticConformance,
+        TrailingSystemPlacement,
     };
 }
 pub mod catalog;
@@ -107,6 +108,7 @@ pub mod prelude {
         CacheRefreshCause, CacheResourceIdentity, CacheResourceOperationKind,
         CacheResourceOperationRequest, CacheResourceOperationResult, ProviderAttemptPurpose,
         ProviderCacheBehavior, ProviderCacheContract, SyntheticConformance,
+        TrailingSystemPlacement,
     };
     pub use crate::cancel::{CancelReason, Cancellation};
     pub use crate::check_set::{

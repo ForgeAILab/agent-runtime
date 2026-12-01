@@ -32,7 +32,7 @@ use agent_runtime_core::content::{Message, Role};
 use agent_runtime_core::ids::ToolCallId;
 use agent_runtime_core::provider::{
     CacheEndpointIdentity, CacheIdentity, CacheIdentityFragment, CacheIdentityTool,
-    ProviderCacheBoundary, ToolSchema,
+    ProviderCacheBoundary, ToolSchema, TrailingSystemPlacement,
 };
 use agent_runtime_registry::{Fingerprint, RegistryRevision};
 
@@ -88,6 +88,7 @@ pub struct ContextPlanner<'a> {
     compactor: Option<&'a dyn Compactor>,
     cache_endpoint_identity: Option<CacheEndpointIdentity>,
     cache_session_partition: Option<Fingerprint>,
+    trailing_system: TrailingSystemPlacement,
 }
 
 impl<'a> ContextPlanner<'a> {
@@ -107,6 +108,7 @@ impl<'a> ContextPlanner<'a> {
             compactor: None,
             cache_endpoint_identity: None,
             cache_session_partition: None,
+            trailing_system: TrailingSystemPlacement::Hoisted,
         }
     }
 
@@ -137,6 +139,14 @@ impl<'a> ContextPlanner<'a> {
     /// changes and session isolation remain independently auditable.
     pub fn with_cache_session_partition(mut self, partition: Fingerprint) -> Self {
         self.cache_session_partition = Some(partition);
+        self
+    }
+
+    /// Declares where the provider adapter renders a system run that closes
+    /// the request. [`ContextPlanner::plan_with_cache`] takes it from the
+    /// cache capability's contract instead.
+    pub fn with_trailing_system(mut self, placement: TrailingSystemPlacement) -> Self {
+        self.trailing_system = placement;
         self
     }
 
@@ -193,6 +203,9 @@ impl<'a> ContextPlanner<'a> {
             compactor,
             cache_endpoint_identity: self.cache_endpoint_identity.clone(),
             cache_session_partition: self.cache_session_partition.clone(),
+            // Marker exactness depends on where the adapter renders a
+            // trailing system note, which its contract declares.
+            trailing_system: capability.contract.trailing_system,
         };
         let plan = planner
             .plan(fragments)?
@@ -553,7 +566,7 @@ impl<'a> ContextPlanner<'a> {
             }
         }
 
-        let (messages, cache_boundary) = merge_into_messages(&fragments);
+        let (messages, cache_boundary) = merge_into_messages(&fragments, self.trailing_system);
         let tools = collect_tools(&fragments);
         let segments = fragments
             .iter()
@@ -641,11 +654,21 @@ pub(crate) fn validate_pairing(fragments: &[ContextFragment]) -> Result<(), Cont
 /// from the same canonical fragment sequence. Keeping the rendering and
 /// boundary derivation together prevents a caller from reconstructing a
 /// marker position from redacted prompt content.
-fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, ProviderCacheBoundary) {
+fn merge_into_messages(
+    fragments: &[ContextFragment],
+    trailing_system: TrailingSystemPlacement,
+) -> (Vec<Message>, ProviderCacheBoundary) {
     let stable_prefix_len = fragments
         .iter()
         .take_while(|fragment| fragment.cache_class == crate::fragment::CacheClass::Stable)
         .count();
+    // An adapter that renders the closing system run in place keeps it after
+    // the history, so that run cannot reorder ahead of a stable lane.
+    let in_place_tail_start = match trailing_system {
+        TrailingSystemPlacement::InPlace => trailing_system_start(fragments),
+        TrailingSystemPlacement::Hoisted => None,
+    };
+    let mut in_place_tail_is_stable = false;
     let mut stable_instruction_parts = Vec::new();
     let mut changing_instruction_parts = Vec::new();
     for (index, fragment) in fragments.iter().enumerate() {
@@ -690,6 +713,7 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
             continue;
         }
         let stable = index < stable_prefix_len;
+        let in_place_tail = in_place_tail_start.is_some_and(|start| index >= start);
         let cacheable_conversation = matches!(
             fragment.cache_class,
             crate::fragment::CacheClass::Stable | crate::fragment::CacheClass::Ephemeral
@@ -697,7 +721,11 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
             == crate::fragment::ContextLane::Conversation;
         match &fragment.content {
             FragmentContent::Message(message) => {
-                if stable {
+                if in_place_tail && message.role == Role::System {
+                    // Rendered after every non-system message: it cannot
+                    // move ahead of stable history and is never marked.
+                    in_place_tail_is_stable |= stable && !message.joined_text().trim().is_empty();
+                } else if stable {
                     if message.role == Role::System {
                         if !message.joined_text().trim().is_empty() {
                             stable_system_block_count += 1;
@@ -721,7 +749,9 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
             }
             FragmentContent::Text(text) => {
                 let role = default_role_for(fragment.kind);
-                if stable && !text.trim().is_empty() {
+                if in_place_tail && role == Role::System {
+                    in_place_tail_is_stable |= stable && !text.trim().is_empty();
+                } else if stable && !text.trim().is_empty() {
                     if role == Role::System {
                         stable_system_block_count += 1;
                     } else {
@@ -746,12 +776,16 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
     }
 
     // Anthropic moves all tools before system and all system blocks before
-    // ordinary history. If that reordering would force any changing item
-    // ahead of a nominally stable later lane, no marker can represent the
-    // complete CacheIdentity. Fail closed for the whole request rather than
-    // marking a smaller prefix while attaching the larger identity.
+    // ordinary history (except a closing run its contract renders in place).
+    // If that reordering would force any changing item ahead of a nominally
+    // stable later lane, no marker can represent the complete CacheIdentity.
+    // Fail closed for the whole request rather than marking a smaller prefix
+    // while attaching the larger identity. A stable in-place note would sit
+    // inside the identity's prefix but is never marked, so it fails closed
+    // too.
     let boundary_is_exact = !(changing_system_block && stable_message_count > 0)
-        && !(changing_tool && (stable_system_block_count > 0 || stable_message_count > 0));
+        && !(changing_tool && (stable_system_block_count > 0 || stable_message_count > 0))
+        && !in_place_tail_is_stable;
     if !boundary_is_exact {
         stable_tool_count = 0;
         stable_system_block_count = 0;
@@ -781,6 +815,41 @@ fn merge_into_messages(fragments: &[ContextFragment]) -> (Vec<Message>, Provider
     )
     .with_ephemeral_message_count(rolling_ephemeral);
     (messages, boundary)
+}
+
+/// The index of the first fragment in the system-role run that closes the
+/// request, when that run directly follows a user or tool-result message.
+/// Instruction and tool fragments render elsewhere and are skipped, as are
+/// empty system texts, which no adapter renders.
+fn trailing_system_start(fragments: &[ContextFragment]) -> Option<usize> {
+    let mut start = None;
+    for (index, fragment) in fragments.iter().enumerate().rev() {
+        if is_instruction_kind(fragment.kind) {
+            continue;
+        }
+        let role = match &fragment.content {
+            FragmentContent::Tool(_) => continue,
+            FragmentContent::Message(message) => {
+                if message.role == Role::System && message.joined_text().trim().is_empty() {
+                    continue;
+                }
+                message.role
+            }
+            FragmentContent::Text(text) => {
+                let role = default_role_for(fragment.kind);
+                if role == Role::System && text.trim().is_empty() {
+                    continue;
+                }
+                role
+            }
+        };
+        match role {
+            Role::System => start = Some(index),
+            Role::User | Role::Tool => return start,
+            Role::Assistant => return None,
+        }
+    }
+    None
 }
 
 fn count_as_u32(count: usize) -> u32 {
@@ -1123,7 +1192,7 @@ mod tests {
         let fragments = image_history(2);
         let planner = ContextPlanner::new(&p, &sizer, policy(100, 0));
         let plan = planner.plan(fragments.clone()).unwrap();
-        let (messages, _) = merge_into_messages(&fragments);
+        let (messages, _) = merge_into_messages(&fragments, TrailingSystemPlacement::Hoisted);
         let legacy = ContextPlan::new(
             messages.clone(),
             Vec::new(),
@@ -1473,6 +1542,216 @@ mod tests {
             plan.cache_boundary(),
             Some(ProviderCacheBoundary::default())
         );
+    }
+
+    fn history_message(index: u64, message: Message, class: CacheClass) -> ContextFragment {
+        ContextFragment::new(
+            format!("history:{index}"),
+            FragmentKind::History,
+            FragmentSource::History,
+            RegistryRevision::new(format!("history-{index}")),
+            FragmentContent::Message(message),
+        )
+        .with_position(ContextPosition::new(ContextLane::Conversation, index))
+        .with_cache_class(class)
+    }
+
+    fn sealed_turn_with_input() -> Vec<ContextFragment> {
+        vec![
+            text_fragment("sys", FragmentKind::SystemInstruction, "stable policy"),
+            history_message(0, Message::user("first question"), CacheClass::Stable),
+            history_message(
+                1,
+                Message::text(Role::Assistant, "first answer"),
+                CacheClass::Stable,
+            ),
+            history_message(2, Message::user("second question"), CacheClass::Ephemeral),
+        ]
+    }
+
+    fn tail_note(body: &str) -> ContextFragment {
+        text_fragment("budget", FragmentKind::Continuation, body)
+            .with_position(ContextPosition::new(ContextLane::TailContext, 0))
+            .with_cache_class(CacheClass::Ephemeral)
+    }
+
+    #[test]
+    fn an_in_place_trailing_note_keeps_the_history_boundary() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let mut fragments = sealed_turn_with_input();
+        fragments.push(tail_note("2,000 tokens left"));
+
+        let hoisted = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .plan(fragments.clone())
+            .unwrap();
+        assert_eq!(
+            hoisted.cache_boundary(),
+            Some(ProviderCacheBoundary::default()),
+            "a hoisting adapter still moves the note ahead of sealed history"
+        );
+
+        let in_place = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            in_place.cache_boundary(),
+            Some(ProviderCacheBoundary::new(0, 1, 2))
+        );
+        let last = in_place.messages().last().unwrap();
+        assert_eq!(last.role, Role::System);
+        assert_eq!(last.joined_text(), "2,000 tokens left");
+    }
+
+    #[test]
+    fn an_in_place_note_keeps_the_rolling_marker_in_a_tool_loop() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let mut fragments = sealed_turn_with_input();
+        fragments.push(history_message(
+            3,
+            Message::text(Role::Assistant, "checking"),
+            CacheClass::Ephemeral,
+        ));
+        fragments.push(history_message(
+            4,
+            Message::text(Role::Tool, "tool output"),
+            CacheClass::Ephemeral,
+        ));
+        fragments.push(tail_note("plan: step 2 pending"));
+        let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::new(0, 1, 2).with_ephemeral_message_count(5))
+        );
+    }
+
+    #[test]
+    fn a_system_note_before_the_last_user_message_still_clears_the_boundary() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let mut fragments = sealed_turn_with_input();
+        fragments.insert(
+            3,
+            text_fragment("memory-note", FragmentKind::Memory, "changing note")
+                .with_position(ContextPosition::new(ContextLane::Conversation, 1))
+                .with_cache_class(CacheClass::NoCache),
+        );
+        let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::default())
+        );
+    }
+
+    #[test]
+    fn a_note_after_an_assistant_message_is_not_in_place() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let fragments = vec![
+            text_fragment("sys", FragmentKind::SystemInstruction, "stable policy"),
+            history_message(0, Message::user("question"), CacheClass::Stable),
+            history_message(
+                1,
+                Message::text(Role::Assistant, "answer"),
+                CacheClass::Stable,
+            ),
+            tail_note("continue the goal"),
+        ];
+        let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::default())
+        );
+    }
+
+    #[test]
+    fn changing_instructions_still_clear_an_in_place_boundary() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let mut fragments = sealed_turn_with_input();
+        fragments.push(
+            // Instruction text always merges into the leading system block,
+            // whatever its position, so it moves ahead of sealed history.
+            text_fragment("dev", FragmentKind::DeveloperInstruction, "changing rule")
+                .with_position(ContextPosition::new(ContextLane::TailContext, 1))
+                .with_cache_class(CacheClass::NoCache),
+        );
+        fragments.push(tail_note("2,000 tokens left"));
+        let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::default())
+        );
+    }
+
+    #[test]
+    fn a_stable_in_place_note_fails_closed() {
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let fragments = vec![
+            text_fragment("sys", FragmentKind::SystemInstruction, "stable policy"),
+            history_message(0, Message::user("question"), CacheClass::Stable),
+            text_fragment("note", FragmentKind::Continuation, "stable note")
+                .with_position(ContextPosition::new(ContextLane::TailContext, 0)),
+        ];
+        let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_trailing_system(TrailingSystemPlacement::InPlace)
+            .plan(fragments)
+            .unwrap();
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::default())
+        );
+    }
+
+    #[test]
+    fn the_cache_contract_selects_in_place_placement() {
+        use crate::cache::ProviderCacheCapability;
+        use agent_runtime_core::provider::{CacheEvidenceCapabilities, ProviderCacheContract};
+
+        let p = profile(10_000, 10_000, 100);
+        let sizer = CharRatioSizer::default();
+        let mut fragments = sealed_turn_with_input();
+        fragments.push(tail_note("2,000 tokens left"));
+        let capability = ProviderCacheCapability::from_contract(
+            RegistryRevision::new("cache-1"),
+            "test-provider",
+            ProviderCacheContract {
+                behavior: ProviderCacheBehavior::ExplicitBreakpoint { max_breakpoints: 4 },
+                evidence: CacheEvidenceCapabilities {
+                    stream: true,
+                    ..Default::default()
+                },
+                trailing_system: TrailingSystemPlacement::InPlace,
+                ..ProviderCacheContract::default()
+            },
+        );
+        let plan = ContextPlanner::new(&p, &sizer, policy(100, 0))
+            .with_cache_endpoint_identity(CacheEndpointIdentity::from_opaque(
+                b"endpoint",
+                RegistryRevision::new("endpoint-1"),
+            ))
+            .plan_with_cache(fragments, None, &capability, None)
+            .unwrap();
+        assert_eq!(
+            plan.cache_boundary(),
+            Some(ProviderCacheBoundary::new(0, 1, 2))
+        );
+        assert!(plan.cache_plan().unwrap().cache_identity().is_some());
     }
 
     #[test]

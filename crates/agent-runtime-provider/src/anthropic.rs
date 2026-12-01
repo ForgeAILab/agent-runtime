@@ -20,9 +20,14 @@
 //! reasoning part is omitted on replay, because Anthropic rejects thinking
 //! blocks without their integrity signature.
 //!
-//! Known v1 limitation, stated rather than hidden: **system placement is
-//! top-level only** — every `Role::System` message is folded, in order, into
-//! the request's `system` field.
+//! System placement: a run of `Role::System` messages that closes the request
+//! after a user or tool-result message stays in place, merged into one
+//! mid-conversation `system` message on models that accept one and into
+//! `<system-reminder>` text blocks of that user message otherwise. Every other
+//! `Role::System` message is folded, in order, into the request's top-level
+//! `system` field. The cache contract declares this
+//! ([`TrailingSystemPlacement::InPlace`]) so the planner keeps the history
+//! marker when such a note changes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,7 +46,7 @@ use agent_runtime_core::provider::{
     Capabilities, FinishReason, HostedTool, ModelDescriptor, ModelId, PromptCacheControl, Provider,
     ProviderCacheBehavior, ProviderCacheContract, ProviderCallContext, ProviderError,
     ProviderErrorKind, ProviderRequest, ProviderStream, ProviderStreamEvent, ReasoningConfig,
-    ToolChoice,
+    ToolChoice, TrailingSystemPlacement,
 };
 use agent_runtime_core::store::Secret;
 use agent_runtime_core::usage::{CounterKind, UsageDelta};
@@ -85,6 +90,10 @@ pub struct AnthropicConfig {
     pub extra_headers: Vec<(String, String)>,
     /// Optional prefix-mismatch behavior, applied only when thinking is configured.
     pub thinking_block_binding: Option<ThinkingBlockBinding>,
+    /// Whether the model accepts `system`-role messages inside `messages`.
+    /// `None` infers it from the model id; see
+    /// [`AnthropicConfig::with_mid_conversation_system`].
+    pub mid_conversation_system: Option<bool>,
 }
 
 impl fmt::Debug for AnthropicConfig {
@@ -104,6 +113,7 @@ impl fmt::Debug for AnthropicConfig {
             .field("api_key_configured", &self.api_key.is_some())
             .field("extra_header_names", &header_names)
             .field("thinking_block_binding", &self.thinking_block_binding)
+            .field("mid_conversation_system", &self.mid_conversation_system)
             .finish()
     }
 }
@@ -125,6 +135,7 @@ impl AnthropicConfig {
             api_key: None,
             extra_headers: Vec::new(),
             thinking_block_binding: None,
+            mid_conversation_system: None,
         }
     }
 
@@ -163,10 +174,67 @@ impl AnthropicConfig {
         self
     }
 
+    /// Says whether the model accepts `system`-role messages inside
+    /// `messages`, overriding the inference from the model id. A closing
+    /// system note renders as such a message when accepted, and as
+    /// `<system-reminder>` text in the preceding user message otherwise.
+    pub fn with_mid_conversation_system(mut self, accepted: bool) -> Self {
+        self.mid_conversation_system = Some(accepted);
+        self
+    }
+
     /// Preset config for Anthropic (`https://api.anthropic.com/v1`).
     pub fn anthropic(model: impl Into<String>) -> Self {
         Self::new("https://api.anthropic.com/v1", model)
     }
+
+    fn accepts_mid_conversation_system(&self) -> bool {
+        self.mid_conversation_system
+            .unwrap_or_else(|| model_accepts_mid_conversation_system(self.model.as_str()))
+    }
+}
+
+/// Models documented to accept mid-conversation `system` messages without a
+/// beta header. Sonnet 5 and earlier models return a 400 for them.
+fn model_accepts_mid_conversation_system(model: &str) -> bool {
+    const FAMILIES: &[&str] = &[
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    ];
+    model
+        .find("claude-")
+        .map(|start| &model[start..])
+        .is_some_and(|id| FAMILIES.iter().any(|family| id.starts_with(family)))
+}
+
+/// The index of the first message in the system run that closes `messages`,
+/// when that run directly follows a user or tool-result message. Empty
+/// system messages render nowhere and are skipped. The context planner
+/// applies the same rule to fragments when the contract declares
+/// [`TrailingSystemPlacement::InPlace`].
+fn trailing_system_start(messages: &[Message]) -> Option<usize> {
+    let mut start = None;
+    for (index, message) in messages.iter().enumerate().rev() {
+        match message.role {
+            Role::System if message.joined_text().trim().is_empty() => {}
+            Role::System => start = Some(index),
+            Role::User | Role::Tool => return start,
+            Role::Assistant => return None,
+        }
+    }
+    None
+}
+
+/// Wraps a system note that must travel inside a user message.
+fn system_reminder(text: &str) -> Value {
+    json!({
+        "type": "text",
+        "text": format!("<system-reminder>\n{text}\n</system-reminder>"),
+    })
 }
 
 /// The normalized provider contract owns Anthropic marker behavior. The
@@ -194,6 +262,8 @@ fn normalize_cache_capabilities(capabilities: &mut Capabilities) {
     contract.evidence.resource_operations = false;
     contract.evidence.cache_scoped_errors = false;
     contract.evidence.stream &= capabilities.cache;
+    // `build_payload` keeps a closing system run after the history.
+    contract.trailing_system = TrailingSystemPlacement::InPlace;
     match behavior {
         ProviderCacheBehavior::Unsupported => {
             contract.behavior = ProviderCacheBehavior::Unsupported;
@@ -351,17 +421,26 @@ impl<T: HttpTransport> AnthropicProvider<T> {
         validate_cacheable_messages(request)?;
         validate_images(&request.messages)?;
         let mut system_parts: Vec<String> = Vec::new();
+        // The system run that closes the request after a user or tool-result
+        // message stays there (the contract declares `InPlace`), so a
+        // changing note does not rewrite the prompt ahead of the history.
+        let tail_start = trailing_system_start(&request.messages);
+        let mut tail_parts: Vec<String> = Vec::new();
         let mut messages = Vec::new();
         let ephemeral_canonical_limit = request
             .cache_boundary
             .map_or(0, |boundary| boundary.ephemeral_message_count as usize);
         let mut canonical_non_system_seen = 0usize;
         let mut rolling_wire_end = 0usize;
-        for msg in &request.messages {
+        for (index, msg) in request.messages.iter().enumerate() {
             if msg.role == Role::System {
                 let text = msg.joined_text();
                 if !text.trim().is_empty() {
-                    system_parts.push(text);
+                    if tail_start.is_some_and(|start| index >= start) {
+                        tail_parts.push(text);
+                    } else {
+                        system_parts.push(text);
+                    }
                 }
                 continue;
             }
@@ -373,6 +452,16 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                     rolling_wire_end = messages.len();
                 }
             }
+        }
+        // The canonical user message before the run may render to nothing.
+        // A mid-conversation system message must follow a user message, so
+        // fall back to the top-level field, as every other adapter does.
+        if !tail_parts.is_empty()
+            && messages
+                .last()
+                .is_none_or(|message: &Value| message["role"] != "user")
+        {
+            system_parts.append(&mut tail_parts);
         }
 
         let max_tokens = request
@@ -446,7 +535,7 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 message.role == Role::System && !message.joined_text().trim().is_empty()
             })
             .count()
-            == system_parts.len();
+            == system_parts.len() + tail_parts.len();
 
         if let Some(boundary) = request.cache_boundary {
             let mut marked = false;
@@ -556,6 +645,25 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                     obj.insert("system".into(), Value::Array(blocks));
                 } else {
                     obj.insert("system".into(), json!(system_parts.join("\n\n")));
+                }
+            }
+        }
+        // The closing system note goes on after every marker is placed, so no
+        // marker lands on it and every marked block precedes it.
+        if !tail_parts.is_empty() {
+            if self.config.accepts_mid_conversation_system() {
+                // The documented form is plain-string content.
+                messages.push(json!({"role": "system", "content": tail_parts.join("\n\n")}));
+            } else if let Some(last) = messages.last_mut() {
+                if let Some(text) = last
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                {
+                    last["content"] = json!([{"type": "text", "text": text}]);
+                }
+                if let Some(blocks) = last.get_mut("content").and_then(Value::as_array_mut) {
+                    blocks.extend(tail_parts.iter().map(|text| system_reminder(text)));
                 }
             }
         }
@@ -2582,8 +2690,8 @@ mod tests {
             ModelId::new("claude-test"),
             vec![
                 Message::system("be terse"),
-                Message::user("hi"),
                 Message::system("cite sources"),
+                Message::user("hi"),
             ],
         );
         request.tools = vec![ToolSchema {
@@ -2595,8 +2703,8 @@ mod tests {
         request.stop = vec!["END".into()];
         let payload = sent_payload(request).await;
 
-        // The trailing system block carries the one cache breakpoint, which
-        // also covers the tool schemas serialized ahead of it.
+        // The last system block carries the one cache breakpoint, which also
+        // covers the tool schemas serialized ahead of it.
         assert_eq!(payload["system"][0]["type"], "text");
         assert_eq!(payload["system"][0]["text"], "be terse\n\ncite sources");
         assert_eq!(payload["system"][0]["cache_control"]["type"], "ephemeral");
@@ -3507,7 +3615,207 @@ mod tests {
         let payload = sent_payload(request).await;
 
         assert!(!payload.to_string().contains("cache_control"));
-        assert_eq!(payload["system"][0]["text"], "changing system");
+        assert!(payload.get("system").is_none());
+        assert_eq!(
+            payload["messages"][0]["content"][1]["text"],
+            "<system-reminder>\nchanging system\n</system-reminder>"
+        );
+    }
+
+    fn tool_loop_with_note(model: &str, note: &str) -> ProviderRequest {
+        ProviderRequest::new(
+            ModelId::new(model),
+            vec![
+                Message::system("stable system"),
+                Message::user("earlier question"),
+                Message::assistant(vec![ContentPart::text("earlier answer")]),
+                Message::user("fix bug"),
+                Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    arguments: json!({"path": "a.rs"}),
+                })]),
+                Message::tool_result(ToolResultBlock {
+                    call_id: ToolCallId::new("call-1"),
+                    name: "read".into(),
+                    content: vec![ContentPart::text("file contents")],
+                    is_error: false,
+                }),
+                Message::system(note),
+            ],
+        )
+        // Planner output for sealed history plus an in-place note: the
+        // stable prefix ends at the earlier answer, the rolling marker at
+        // the tool result.
+        .with_cache_boundary(ProviderCacheBoundary::new(0, 1, 2).with_ephemeral_message_count(5))
+    }
+
+    #[tokio::test]
+    async fn a_closing_note_is_a_mid_conversation_system_message_after_the_markers() {
+        let model = "claude-opus-5-5";
+        let payload = sent_payload_with_config(
+            tool_loop_with_note(model, "2,000 tokens left"),
+            AnthropicConfig::new("http://x/v1", model),
+        )
+        .await
+        .expect("representable");
+
+        assert_eq!(payload["system"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["system"][0]["text"], "stable system");
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 6);
+        assert_eq!(
+            messages[1]["content"][0]["cache_control"]["type"], "ephemeral",
+            "the stable prefix marker stays on sealed history"
+        );
+        assert_eq!(messages[4]["content"][0]["type"], "tool_result");
+        assert_eq!(
+            messages[4]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            messages[5],
+            json!({"role": "system", "content": "2,000 tokens left"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closing_note_is_a_reminder_where_system_messages_are_not_accepted() {
+        let model = "claude-sonnet-5";
+        let payload = sent_payload_with_config(
+            tool_loop_with_note(model, "2,000 tokens left"),
+            AnthropicConfig::new("http://x/v1", model),
+        )
+        .await
+        .expect("representable");
+
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 5);
+        let blocks = messages[4]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            blocks[1],
+            json!({"type": "text", "text": "<system-reminder>\n2,000 tokens left\n</system-reminder>"})
+        );
+        assert_eq!(payload["system"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_host_can_override_mid_conversation_system_support() {
+        let model = "claude-opus-5-5";
+        let payload = sent_payload_with_config(
+            tool_loop_with_note(model, "note"),
+            AnthropicConfig::new("http://x/v1", model).with_mid_conversation_system(false),
+        )
+        .await
+        .expect("representable");
+        assert_eq!(payload["messages"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            payload["messages"][4]["content"][1]["text"],
+            "<system-reminder>\nnote\n</system-reminder>"
+        );
+    }
+
+    #[tokio::test]
+    async fn consecutive_closing_notes_merge_into_one_system_message() {
+        let model = "claude-opus-5-5";
+        let mut request = tool_loop_with_note(model, "plan: step 2 pending");
+        request.messages.push(Message::system("2,000 tokens left"));
+        let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
+            .await
+            .expect("representable");
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 6);
+        assert_eq!(
+            messages[5],
+            json!({"role": "system", "content": "plan: step 2 pending\n\n2,000 tokens left"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_note_after_an_assistant_message_stays_in_the_system_field() {
+        let model = "claude-opus-5-5";
+        let request = ProviderRequest::new(
+            ModelId::new(model),
+            vec![
+                Message::system("stable system"),
+                Message::user("question"),
+                Message::assistant(vec![ContentPart::text("answer")]),
+                Message::system("continue the goal"),
+            ],
+        )
+        .with_cache_boundary(ProviderCacheBoundary::default());
+        let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
+            .await
+            .expect("representable");
+        assert_eq!(payload["system"][1]["text"], "continue the goal");
+        assert!(
+            payload["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|message| message["role"] != "system")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_system_note_between_user_messages_stays_in_the_system_field() {
+        let model = "claude-opus-5-5";
+        let request = ProviderRequest::new(
+            ModelId::new(model),
+            vec![
+                Message::user("question"),
+                Message::system("hoisted note"),
+                Message::user("tail reminder"),
+            ],
+        );
+        let payload = sent_payload_with_config(request, AnthropicConfig::new("http://x/v1", model))
+            .await
+            .expect("representable");
+        assert!(payload["system"].to_string().contains("hoisted note"));
+        assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mid_conversation_system_support_is_inferred_from_the_model_family() {
+        for model in [
+            "claude-opus-5-5",
+            "claude-opus-5",
+            "claude-opus-4-8",
+            "claude-fable-5-2",
+            "claude-mythos-5-1",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "us.anthropic.claude-opus-5-5-v1",
+        ] {
+            assert!(model_accepts_mid_conversation_system(model), "{model}");
+        }
+        for model in [
+            "claude-sonnet-5",
+            "claude-opus-4-7",
+            "claude-haiku-4-5",
+            "claude-test",
+            "glm-5.3",
+        ] {
+            assert!(!model_accepts_mid_conversation_system(model), "{model}");
+        }
+    }
+
+    #[test]
+    fn the_anthropic_contract_declares_in_place_trailing_system() {
+        let provider = AnthropicProvider::new(
+            ReplayTransport::new(Vec::new()),
+            AnthropicConfig::new("http://x/v1", "claude-test"),
+        );
+        let capabilities = provider
+            .capabilities(&ModelId::new("claude-test"))
+            .expect("configured model capabilities");
+        assert_eq!(
+            capabilities.cache_contract().trailing_system,
+            TrailingSystemPlacement::InPlace
+        );
     }
 
     #[tokio::test]
