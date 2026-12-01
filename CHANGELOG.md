@@ -7,6 +7,61 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-01
+
+### Breaking
+
+- `ProviderCacheContract` has a new public field, `trailing_system:
+  TrailingSystemPlacement` (`Hoisted` by default, or `InPlace`). Struct
+  literals without `..Default::default()` must set it. Records without the
+  field load as `Hoisted`, and the field is omitted while hoisted.
+- Anthropic requests change shape: system messages after the first
+  conversation message leave the top-level `system` field. Sessions in flight
+  take one cache miss on upgrade.
+
+### Added
+
+- `TrailingSystemPlacement` and `ProviderCacheContract::trailing_system`.
+  Anthropic, Responses and Chat Completions declare `InPlace`; Gemini stays
+  `Hoisted`. Builder reconciliation takes the field from the provider.
+- Sent closing notes stay where they were sent. Under `InPlace`, the run
+  planner records the system notes that close each request reaching the
+  provider, when every one of them is `Public`, and renders them right before
+  that request's response on every later request. An unchanged note is
+  carried by its latest copy instead of being repeated; a changed one closes
+  the next request. The record persists as redaction-safe extension state
+  (`runtime.core.sent_notes`) and an unreadable record is discarded.
+- `ContextPlanner::with_trailing_system`, `agent_runtime_context::closing_notes`,
+  and `AnthropicConfig::with_mid_conversation_system` (overrides the model
+  inference).
+
+### Changed
+
+- Anthropic renders system messages after the first conversation message
+  where they stand: a `system` message after a user or tool-result message on
+  models that accept one (Opus 5.x, Opus 4.8, Fable 5.x, Mythos 5.x,
+  Sonnet 5.5, Haiku 5.5) when an assistant message or nothing follows,
+  `<system-reminder>` blocks appended to that user message otherwise, and a
+  user message of `<system-reminder>` blocks after an assistant message. Cache
+  markers address canonical positions and never land on a `system` message.
+- Under `InPlace`, the planner no longer counts a system message after the
+  first conversation message as a leading system block, so a changing note no
+  longer clears the provider boundary. A stable in-place note that no stable
+  message follows fails closed.
+- The goal harness splits its context: `<persistent_goal>` (Memory lane) keeps
+  identity, objective, status, budget and tool policy and changes only with
+  the goal; generation, usage and `updated_at` move to `<goal_progress>` after
+  the conversation.
+
+### Fixed
+
+- An Anthropic goal continuation no longer ends with an assistant message,
+  which current models reject as prefill.
+- Models that think by default (Opus 5.x, Sonnet 5.x, Haiku 5.5, Fable 5.x,
+  Mythos 5.x) send `thinking: {"type": "adaptive"}` with the block binding even
+  without a reasoning control, so an account that enforces preserved thinking
+  no longer returns 400 when a replayed prefix changes.
+
 ## [0.14.0] - 2026-11-30
 
 ### Breaking
