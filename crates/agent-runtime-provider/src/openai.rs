@@ -3549,6 +3549,44 @@ mod tests {
         );
     }
 
+    fn kept_note_requests() -> (Vec<Message>, Vec<Message>) {
+        let note = || Message::system("About 2,000 input tokens remain.");
+        let closing = vec![Message::user("fix the bug"), note()];
+        let mut kept = closing.clone();
+        kept.push(Message::assistant(vec![
+            ContentPart::text("reading"),
+            ContentPart::ToolCall(agent_runtime_core::content::ToolCall {
+                id: agent_runtime_core::ids::ToolCallId::new("call-1"),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+            }),
+        ]));
+        kept.push(Message::tool_result(
+            agent_runtime_core::content::ToolResultBlock {
+                call_id: agent_runtime_core::ids::ToolCallId::new("call-1"),
+                name: "read".into(),
+                content: vec![ContentPart::text("contents")],
+                is_error: false,
+            },
+        ));
+        kept.push(Message::user("next"));
+        (closing, kept)
+    }
+
+    #[test]
+    fn a_kept_note_renders_the_same_message_closing_and_in_history() {
+        let (closing, kept) = kept_note_requests();
+        let first: Vec<Value> = closing.iter().flat_map(to_openai_messages).collect();
+        let second: Vec<Value> = kept.iter().flat_map(to_openai_messages).collect();
+        assert_eq!(first.len(), 2);
+        assert_eq!(&second[..2], &first[..]);
+        assert_eq!(
+            second[1]["role"], "system",
+            "the note stays where it was read"
+        );
+        assert_eq!(second[2]["role"], "assistant");
+    }
+
     #[test]
     fn normalized_contract_controls_key_and_drops_explicit_only_metadata() {
         let mut config = OpenAiConfig::new("http://x/v1", "gpt-x");

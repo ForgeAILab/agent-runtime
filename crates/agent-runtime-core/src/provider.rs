@@ -904,22 +904,25 @@ pub struct ProviderCacheContract {
     /// Optional conformance gate for synthetic dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conformance: Option<SyntheticConformance>,
-    /// Where the adapter renders system messages that trail the
-    /// conversation. The planner derives marker exactness from it.
+    /// Where the adapter renders system messages after the first
+    /// conversation message. The planner derives marker exactness from it,
+    /// and the runtime keeps sent closing notes in place only for `InPlace`.
     #[serde(default, skip_serializing_if = "TrailingSystemPlacement::is_hoisted")]
     pub trailing_system: TrailingSystemPlacement,
 }
 
-/// Where an adapter renders a run of system messages that ends the request
-/// after a user or tool-result message.
+/// Where an adapter renders system messages that follow the first
+/// conversation message: the run that closes the request, and any note the
+/// runtime keeps before an earlier response.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrailingSystemPlacement {
     /// Moved ahead of the conversation, with every other system message.
     #[default]
     Hoisted,
-    /// Kept after the last user or tool-result message, where the planner
-    /// placed it.
+    /// Kept where the planner placed it, between the same conversation
+    /// messages, with the same bytes whether it closes the request or sits
+    /// in history.
     InPlace,
 }
 
