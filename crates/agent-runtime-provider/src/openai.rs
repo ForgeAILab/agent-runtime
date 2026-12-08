@@ -24,7 +24,7 @@ use agent_runtime_core::clock::{Clock, Deadline, SystemClock};
 use agent_runtime_core::content::{ContentPart, Message, Role};
 use agent_runtime_core::ids::SessionId;
 use agent_runtime_core::provider::{
-    Capabilities, FinishReason, ModelDescriptor, ModelId, PromptCacheControl, Provider,
+    AuthKind, Capabilities, FinishReason, ModelDescriptor, ModelId, PromptCacheControl, Provider,
     ProviderCacheBehavior, ProviderCacheContract, ProviderCallContext, ProviderError,
     ProviderErrorKind, ProviderRequest, ProviderStream, ProviderStreamEvent, ReasoningConfig,
     ToolChoice, TrailingSystemPlacement,
@@ -257,7 +257,9 @@ impl OpenAiConfig {
 
     /// Preset config for a local OpenAI-compatible server on port 11434.
     pub fn local(model: impl Into<String>) -> Self {
-        Self::new(crate::vendors::LOCAL.base_url, model)
+        let mut config = Self::new(crate::vendors::LOCAL.base_url, model);
+        config.capabilities.auth = AuthKind::None;
+        config
     }
 }
 

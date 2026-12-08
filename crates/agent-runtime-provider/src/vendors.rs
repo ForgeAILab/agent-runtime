@@ -326,6 +326,7 @@ mod tests {
         anthropic::AnthropicConfig, gemini::GeminiInteractionsConfig, openai::OpenAiConfig,
         responses::ResponsesConfig,
     };
+    use agent_runtime_core::provider::AuthKind;
 
     #[test]
     fn presets_match_vendor_urls_and_origins() {
@@ -378,6 +379,9 @@ mod tests {
         assert_eq!(ResponsesConfig::openai(model).base_url, OPENAI.base_url);
         assert_eq!(LOCAL.catalog_id, None);
         assert_eq!(LOCAL.key_url, None);
+        let local = OpenAiConfig::local(model);
+        assert_eq!(local.capabilities.auth, AuthKind::None);
+        assert!(local.api_key.is_none());
     }
 
     #[test]
