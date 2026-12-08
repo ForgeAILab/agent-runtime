@@ -18,8 +18,8 @@ completed_at:
 
 ## 4. Model selection
 
-- [ ] 4.1 Merge and sort choices with field provenance. Test discovered, empty, and catalog-only lists.
-- [ ] 4.2 Resolve a selected model with the layered resolver. Test cached metadata and explicit limits.
+- [x] 4.1 Merge and sort choices with field provenance. Test discovered, empty, and catalog-only lists.
+- [x] 4.2 Resolve a selected model with the layered resolver. Test cached metadata and explicit limits.
 
 ## 5. Release and verification
 

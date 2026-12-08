@@ -17,6 +17,7 @@
 //! never waits on a network call, and it never silently proceeds on unvalidated
 //! remote data.
 
+pub mod choices;
 pub mod models_dev;
 
 use std::fmt;
