@@ -54,6 +54,7 @@ pub mod retry;
 pub mod sse;
 mod tool_names;
 pub mod transport;
+pub mod vendors;
 
 #[cfg(test)]
 mod reasoning_history_tests;

@@ -150,7 +150,7 @@ impl GeminiInteractionsConfig {
 
     /// Preset config for Google AI Studio (`https://generativelanguage.googleapis.com/v1beta`).
     pub fn google(model: impl Into<String>) -> Self {
-        Self::new("https://generativelanguage.googleapis.com/v1beta", model)
+        Self::new(crate::vendors::GOOGLE.base_url, model)
     }
 }
 

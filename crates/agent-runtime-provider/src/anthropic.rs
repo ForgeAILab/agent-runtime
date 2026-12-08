@@ -189,7 +189,7 @@ impl AnthropicConfig {
 
     /// Preset config for Anthropic (`https://api.anthropic.com/v1`).
     pub fn anthropic(model: impl Into<String>) -> Self {
-        Self::new("https://api.anthropic.com/v1", model)
+        Self::new(crate::vendors::ANTHROPIC.base_url, model)
     }
 
     fn accepts_mid_conversation_system(&self) -> bool {

@@ -127,85 +127,85 @@ impl OpenAiConfig {
 
     /// Preset config for OpenAI (`https://api.openai.com/v1`).
     pub fn openai(model: impl Into<String>) -> Self {
-        Self::new("https://api.openai.com/v1", model)
+        Self::new(crate::vendors::OPENAI.base_url, model)
     }
 
     /// Preset config for OpenRouter (`https://openrouter.ai/api/v1`).
     pub fn openrouter(model: impl Into<String>) -> Self {
-        Self::new("https://openrouter.ai/api/v1", model)
+        Self::new(crate::vendors::OPENROUTER.base_url, model)
             .with_extra_header("HTTP-Referer", "https://opencode.ai/")
             .with_extra_header("X-Title", "opencode")
     }
 
     /// Preset config for Groq (`https://api.groq.com/openai/v1`).
     pub fn groq(model: impl Into<String>) -> Self {
-        Self::new("https://api.groq.com/openai/v1", model)
+        Self::new(crate::vendors::GROQ.base_url, model)
     }
 
     /// Preset config for DeepSeek (`https://api.deepseek.com/v1`).
     pub fn deepseek(model: impl Into<String>) -> Self {
-        Self::new("https://api.deepseek.com/v1", model)
+        Self::new(crate::vendors::DEEPSEEK.base_url, model)
     }
 
     /// Preset config for DeepInfra (`https://api.deepinfra.com/v1/openai`).
     pub fn deepinfra(model: impl Into<String>) -> Self {
-        Self::new("https://api.deepinfra.com/v1/openai", model)
+        Self::new(crate::vendors::DEEPINFRA.base_url, model)
     }
 
     /// Preset config for Together AI (`https://api.together.xyz/v1`).
     pub fn togetherai(model: impl Into<String>) -> Self {
-        Self::new("https://api.together.xyz/v1", model)
+        Self::new(crate::vendors::TOGETHER.base_url, model)
     }
 
     /// Preset config for Fireworks AI (`https://api.fireworks.ai/inference/v1`).
     pub fn fireworks(model: impl Into<String>) -> Self {
-        Self::new("https://api.fireworks.ai/inference/v1", model)
+        Self::new(crate::vendors::FIREWORKS.base_url, model)
     }
 
     /// Preset config for Cerebras (`https://api.cerebras.ai/v1`).
     pub fn cerebras(model: impl Into<String>) -> Self {
-        Self::new("https://api.cerebras.ai/v1", model)
+        Self::new(crate::vendors::CEREBRAS.base_url, model)
             .with_extra_header("X-Cerebras-3rd-Party-Integration", "opencode")
     }
 
     /// Preset config for Perplexity (`https://api.perplexity.ai`).
     pub fn perplexity(model: impl Into<String>) -> Self {
-        Self::new("https://api.perplexity.ai", model)
+        Self::new(crate::vendors::PERPLEXITY.base_url, model)
     }
 
     /// Preset config for Mistral AI (`https://api.mistral.ai/v1`).
     pub fn mistral(model: impl Into<String>) -> Self {
-        Self::new("https://api.mistral.ai/v1", model)
+        Self::new(crate::vendors::MISTRAL.base_url, model)
     }
 
     /// Preset config for Baseten (`https://inference.baseten.co/v1`).
     pub fn baseten(model: impl Into<String>) -> Self {
-        Self::new("https://inference.baseten.co/v1", model)
+        Self::new(crate::vendors::BASETEN.base_url, model)
     }
 
     /// Preset config for Nvidia NIM (`https://integrate.api.nvidia.com/v1`).
     pub fn nvidia(model: impl Into<String>) -> Self {
-        Self::new("https://integrate.api.nvidia.com/v1", model)
+        Self::new(crate::vendors::NVIDIA.base_url, model)
             .with_extra_header("X-BILLING-INVOKE-ORIGIN", "OpenCode")
     }
 
     /// Preset config for Kilo AI (`https://api.kilo.ai/api/gateway`).
     pub fn kilo(model: impl Into<String>) -> Self {
-        Self::new("https://api.kilo.ai/api/gateway", model)
+        Self::new(crate::vendors::KILO.base_url, model)
             .with_extra_header("HTTP-Referer", "https://opencode.ai/")
             .with_extra_header("X-Title", "opencode")
     }
 
     /// Preset config for ZenMux (`https://zenmux.ai/api/v1`).
     pub fn zenmux(model: impl Into<String>) -> Self {
-        Self::new("https://zenmux.ai/api/v1", model)
+        Self::new(crate::vendors::ZENMUX.base_url, model)
             .with_extra_header("HTTP-Referer", "https://opencode.ai/")
             .with_extra_header("X-Title", "opencode")
     }
 
     /// Preset config for LLM Gateway (`https://api.llmgateway.io/v1`).
     pub fn llmgateway(model: impl Into<String>) -> Self {
-        Self::new("https://api.llmgateway.io/v1", model)
+        Self::new(crate::vendors::LLM_GATEWAY.base_url, model)
             .with_extra_header("HTTP-Referer", "https://opencode.ai/")
             .with_extra_header("X-Title", "opencode")
             .with_extra_header("X-Source", "opencode")
@@ -217,30 +217,47 @@ impl OpenAiConfig {
         gateway_id: impl AsRef<str>,
         model: impl Into<String>,
     ) -> Self {
-        let url = format!(
-            "https://gateway.ai.cloudflare.com/v1/{}/{}/compat",
-            account_id.as_ref(),
-            gateway_id.as_ref()
-        );
-        Self::new(url, model)
+        let template = crate::vendors::CLOUDFLARE_AI_GATEWAY.base_url;
+        let (prefix, rest) = template
+            .split_once("{account_id}")
+            .expect("account placeholder");
+        let (middle, suffix) = rest
+            .split_once("{gateway_id}")
+            .expect("gateway placeholder");
+        Self::new(
+            format!(
+                "{prefix}{}{middle}{}{suffix}",
+                account_id.as_ref(),
+                gateway_id.as_ref()
+            ),
+            model,
+        )
     }
 
     /// Preset config for Cloudflare Workers AI.
     pub fn cloudflare_workers_ai(account_id: impl AsRef<str>, model: impl Into<String>) -> Self {
-        let url = format!(
-            "https://api.cloudflare.com/client/v4/accounts/{}/ai/v1",
-            account_id.as_ref()
-        );
+        let url = crate::vendors::CLOUDFLARE_WORKERS_AI
+            .base_url
+            .replace("{account_id}", account_id.as_ref());
         Self::new(url, model)
     }
 
     /// Preset config for Azure OpenAI (`https://{resource_name}.openai.azure.com/openai/v1`).
     pub fn azure(resource_name: impl AsRef<str>, model: impl Into<String>) -> Self {
-        let url = format!(
-            "https://{}.openai.azure.com/openai/v1",
-            resource_name.as_ref().trim()
-        );
+        let url = crate::vendors::AZURE
+            .base_url
+            .replace("{resource_name}", resource_name.as_ref().trim());
         Self::new(url, model)
+    }
+
+    /// Preset config for the Z.AI GLM API.
+    pub fn zai(model: impl Into<String>) -> Self {
+        Self::new(crate::vendors::ZAI.base_url, model)
+    }
+
+    /// Preset config for a local OpenAI-compatible server on port 11434.
+    pub fn local(model: impl Into<String>) -> Self {
+        Self::new(crate::vendors::LOCAL.base_url, model)
     }
 }
 

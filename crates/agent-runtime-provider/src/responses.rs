@@ -49,7 +49,7 @@ pub const RESPONSES_PATH: &str = "responses";
 /// Default validity requested from renewable credentials before provider I/O.
 pub const DEFAULT_CREDENTIAL_MINIMUM_VALIDITY_MS: u64 = 30_000;
 
-const OFFICIAL_OPENAI_RESPONSES_BASE_URL: &str = "https://api.openai.com/v1";
+const OFFICIAL_OPENAI_RESPONSES_BASE_URL: &str = crate::vendors::OPENAI.base_url;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MESSAGES: usize = 2_048;
@@ -179,13 +179,13 @@ impl ResponsesConfig {
 
     /// Preset config for xAI Grok Responses (`https://api.x.ai/v1`).
     pub fn xai(model: impl Into<String>) -> Self {
-        Self::new("https://api.x.ai/v1", model)
+        Self::new(crate::vendors::XAI.base_url, model)
     }
 
     /// Preset config for the OpenAI platform Responses API
     /// (`https://api.openai.com/v1`).
     pub fn openai(model: impl Into<String>) -> Self {
-        Self::new("https://api.openai.com/v1", model)
+        Self::new(crate::vendors::OPENAI.base_url, model)
     }
 
     /// Preset config for the ChatGPT/Codex Responses backend
@@ -214,7 +214,7 @@ impl ResponsesConfig {
 }
 
 /// The ChatGPT/Codex Responses endpoint served to ChatGPT OAuth accounts.
-pub const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+pub const CHATGPT_CODEX_BASE_URL: &str = crate::vendors::CHATGPT.base_url;
 
 /// A native, stateless OpenAI Responses provider over injected HTTP.
 pub struct ResponsesProvider<T: HttpTransport> {

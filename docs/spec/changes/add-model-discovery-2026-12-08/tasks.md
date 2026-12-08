@@ -6,7 +6,7 @@ completed_at:
 
 ## 1. Vendor presets
 
-- [ ] 1.1 Add vendor metadata and origin lookup, share URLs with all presets, and test consistency.
+- [x] 1.1 Add vendor metadata and origin lookup, share URLs with all presets, and test consistency.
 
 ## 2. Cached catalog
 
