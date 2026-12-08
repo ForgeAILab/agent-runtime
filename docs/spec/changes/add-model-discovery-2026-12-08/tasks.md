@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-08T05:39:48Z
-updated_at: 2026-12-08T05:39:48Z
+updated_at: 2026-12-08T06:15:47Z
 completed_at:
 ---
 
@@ -24,4 +24,5 @@ completed_at:
 ## 5. Release and verification
 
 - [x] 5.1 Prepare the workspace and changelog for v0.16.0.
-- [ ] 5.2 Validate the change and run the available CI checks.
+- [x] 5.2 Validate the change and pass the local build, test, lint, and dependency-boundary checks.
+- [ ] 5.3 Pass the Cargo Deny advisory gate. The v0.16.0 candidate and base commit `6205efd` report the same 13 RustSec advisories.
