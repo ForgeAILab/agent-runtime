@@ -10,7 +10,7 @@ completed_at:
 
 ## 2. Cached catalog
 
-- [ ] 2.1 List validated cached records with display metadata and the declared input cap. Test cache policy, validation, and ordering.
+- [x] 2.1 List validated cached records with display metadata and the declared input cap. Test cache policy, validation, and ordering.
 
 ## 3. Provider discovery
 

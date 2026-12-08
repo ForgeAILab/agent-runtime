@@ -23,7 +23,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use agent_runtime_core::catalog::{
     CatalogSource, Modality, ModelCatalogSource, ModelLimits, ModelRecord,
@@ -45,6 +45,20 @@ pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
 /// limit is exactly the failure that would let a request past preflight
 /// enforcement.
 pub const MAX_ACCEPTED_CONTEXT_TOKENS: u32 = 100_000_000;
+
+/// Validated metadata for one model in the cached catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: ModelId,
+    pub name: Option<String>,
+    /// Release date in YYYY-MM or YYYY-MM-DD form.
+    pub release_date: Option<String>,
+    pub limits: ModelLimits,
+    pub tools: Option<bool>,
+    pub reasoning: Option<ReasoningSupport>,
+    pub input_modalities: Option<Vec<Modality>>,
+    pub output_modalities: Option<Vec<Modality>>,
+}
 
 /// A models.dev catalog source backed by a host-owned cache.
 #[derive(Debug, Clone)]
@@ -69,6 +83,62 @@ impl ModelsDevSource {
         self.stale_policy = policy;
         self
     }
+
+    /// Lists one vendor's valid cached models, newest release first.
+    /// Returns an empty list for missing or unacceptable cache data.
+    pub fn list_models(&self, vendor_id: &str) -> Vec<CatalogModel> {
+        let Some((_, document)) = self.load_document() else {
+            return Vec::new();
+        };
+        let Some(models) = vendor_models(&document, vendor_id) else {
+            return Vec::new();
+        };
+        let mut models: Vec<_> = models
+            .iter()
+            .filter_map(|(id, entry)| {
+                let (raw, limits) = parse_model(id, entry)?;
+                Some(CatalogModel {
+                    id: ModelId::new(id),
+                    name: entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_owned),
+                    release_date: entry
+                        .get("release_date")
+                        .and_then(Value::as_str)
+                        .filter(|date| valid_release_date(date))
+                        .map(str::to_owned),
+                    limits,
+                    tools: raw.tool_call,
+                    reasoning: raw.reasoning.map(reasoning_support),
+                    input_modalities: raw.input_modalities(),
+                    output_modalities: raw.output_modalities(),
+                })
+            })
+            .collect();
+        models.sort_by(|a, b| {
+            b.release_date
+                .cmp(&a.release_date)
+                .then_with(|| {
+                    a.name
+                        .as_deref()
+                        .unwrap_or(a.id.as_str())
+                        .cmp(b.name.as_deref().unwrap_or(b.id.as_str()))
+                })
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        models
+    }
+
+    fn load_document(&self) -> Option<(CachedCatalog, Value)> {
+        let cached = self.cache.load()?;
+        if !self.stale_policy.accepts(&cached, self.clock.now()) {
+            return None;
+        }
+        let document = serde_json::from_str(&cached.body).ok()?;
+        Some((cached, document))
+    }
 }
 
 impl ModelCatalogSource for ModelsDevSource {
@@ -81,12 +151,12 @@ impl ModelCatalogSource for ModelsDevSource {
     }
 
     fn lookup(&self, provider: &str, model: &ModelId) -> Option<ModelRecord> {
-        let cached = self.cache.load()?;
-        if !self.stale_policy.accepts(&cached, self.clock.now()) {
-            return None;
-        }
-        let document: Value = serde_json::from_str(&cached.body).ok()?;
-        let mut record = parse_model(&document, provider, model.as_str())?;
+        let (cached, document) = self.load_document()?;
+        let (raw, limits) = parse_model(
+            model.as_str(),
+            vendor_models(&document, provider)?.get(model.as_str())?,
+        )?;
+        let mut record = raw.to_record(limits);
         record.retrieved = Some(cached.retrieved);
         if let Some(revision) = cached.revision {
             record.revision = Some(revision);
@@ -223,71 +293,113 @@ struct RawLimit {
     #[serde(default)]
     context: Option<u64>,
     #[serde(default)]
+    input: Option<u64>,
+    #[serde(default)]
     output: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawModalities {
     #[serde(default)]
-    input: Vec<String>,
+    input: Option<Vec<String>>,
     #[serde(default)]
-    output: Vec<String>,
+    output: Option<Vec<String>>,
 }
 
-/// Extracts one model from the document, returning `None` when the provider or
-/// model is absent or the entry does not validate.
-fn parse_model(document: &Value, provider: &str, model: &str) -> Option<ModelRecord> {
-    let entry = document
-        .get(provider)?
-        .get("models")?
-        .get(model)?
-        .to_owned();
-    let raw: RawModel = serde_json::from_value(entry).ok()?;
+fn vendor_models<'a>(document: &'a Value, provider: &str) -> Option<&'a Map<String, Value>> {
+    document.get(provider)?.get("models")?.as_object()
+}
 
-    let limit = raw.limit?;
-    let context = u32::try_from(limit.context?).ok()?;
-    let output = u32::try_from(limit.output.unwrap_or(0)).ok()?;
-    if context == 0 || context > MAX_ACCEPTED_CONTEXT_TOKENS || output > context {
+fn parse_model(id: &str, entry: &Value) -> Option<(RawModel, ModelLimits)> {
+    if id.trim().is_empty() {
         return None;
     }
+    let raw = RawModel::deserialize(entry).ok()?;
+    let limit = raw.limit.as_ref()?;
+    let context = u32::try_from(limit.context?).ok()?;
+    let input = u32::try_from(limit.input.unwrap_or(u64::from(context))).ok()?;
+    let output = u32::try_from(limit.output.unwrap_or(0)).ok()?;
+    if context > MAX_ACCEPTED_CONTEXT_TOKENS || input == 0 || input > context || output > context {
+        return None;
+    }
+    Some((raw, ModelLimits::new(context, input, output)))
+}
 
-    // models.dev reports a context window and an output cap, not a separate
-    // input cap. The input limit is therefore the whole window: the planner
-    // already holds the output reserve back through `ModelLimits::input_budget`,
-    // so widening it here would double-count rather than relax enforcement.
-    let mut record = ModelRecord::new().with_limits(ModelLimits::new(context, context, output));
-
-    if let Some(modalities) = raw.modalities {
-        record.input_modalities = Some(parse_modalities(&modalities.input));
-        record.output_modalities = Some(parse_modalities(&modalities.output));
+impl RawModel {
+    fn input_modalities(&self) -> Option<Vec<Modality>> {
+        self.modalities
+            .as_ref()
+            .and_then(|modalities| modalities.input.as_deref())
+            .map(parse_modalities)
+            .or_else(|| {
+                (self.attachment == Some(true)).then(|| vec![Modality::Text, Modality::Document])
+            })
     }
 
-    record.capabilities = Some(Capabilities {
-        hosted_web_search: false,
-        streaming: true,
-        tools: raw.tool_call.unwrap_or(false),
-        reasoning: match raw.reasoning {
-            Some(true) => ReasoningSupport::Fixed,
-            _ => ReasoningSupport::Unsupported,
-        },
-        structured_output: false,
-        usage: true,
-        cache: false,
-        // The catalog describes a model, not the adapter that will serve it,
-        // and only the adapter knows how it drives a prompt cache.
-        prompt_cache: PromptCacheControl::None,
-        cache_contract: None,
-        auth: AuthKind::ApiKey,
-        continuation: false,
-        max_output_tokens: (output > 0).then_some(output),
-    });
-    // `attachment` only tells us the model accepts files; it says nothing about
-    // which, so it informs modalities and never the tokenizer or cache policy.
-    if raw.attachment == Some(true) && record.input_modalities.is_none() {
-        record.input_modalities = Some(vec![Modality::Text, Modality::Document]);
+    fn output_modalities(&self) -> Option<Vec<Modality>> {
+        self.modalities
+            .as_ref()
+            .and_then(|modalities| modalities.output.as_deref())
+            .map(parse_modalities)
     }
 
-    Some(record)
+    fn to_record(&self, limits: ModelLimits) -> ModelRecord {
+        let mut record = ModelRecord::new().with_limits(limits);
+        record.input_modalities = self.input_modalities();
+        record.output_modalities = self.output_modalities();
+        record.capabilities = Some(Capabilities {
+            hosted_web_search: false,
+            streaming: true,
+            tools: self.tool_call.unwrap_or(false),
+            reasoning: reasoning_support(self.reasoning.unwrap_or(false)),
+            structured_output: false,
+            usage: true,
+            cache: false,
+            prompt_cache: PromptCacheControl::None,
+            cache_contract: None,
+            auth: AuthKind::ApiKey,
+            continuation: false,
+            max_output_tokens: (limits.max_output_tokens > 0).then_some(limits.max_output_tokens),
+        });
+        record
+    }
+}
+
+fn reasoning_support(supported: bool) -> ReasoningSupport {
+    if supported {
+        ReasoningSupport::Fixed
+    } else {
+        ReasoningSupport::Unsupported
+    }
+}
+
+fn valid_release_date(date: &str) -> bool {
+    let mut parts = date.split('-');
+    let Some(year) = parts.next().filter(|part| part.len() == 4) else {
+        return false;
+    };
+    let Some(month) = parts.next().filter(|part| part.len() == 2) else {
+        return false;
+    };
+    if !date
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    {
+        return false;
+    }
+    let Ok(year) = year.parse::<u16>() else {
+        return false;
+    };
+    let days = match month {
+        "02" if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        "02" => 28,
+        "04" | "06" | "09" | "11" => 30,
+        "01" | "03" | "05" | "07" | "08" | "10" | "12" => 31,
+        _ => return false,
+    };
+    parts.next().is_none_or(|day| {
+        day.len() == 2 && day.parse::<u8>().is_ok_and(|day| (1..=days).contains(&day))
+    }) && parts.next().is_none()
 }
 
 /// Maps models.dev modality slugs onto the neutral vocabulary, dropping any
@@ -343,7 +455,7 @@ impl CatalogCache for MemoryCatalogCache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use agent_runtime_core::catalog::{
         LayeredModelCatalog, ModelCatalog, ModelProfileErrorKind, ProfileField, StaticSource,
@@ -366,6 +478,115 @@ mod tests {
             }
         }
     }"#;
+
+    const LIST_DOCUMENT: &str = r#"{
+        "google": {
+            "api": "https://untrusted.example/v1",
+            "models": {
+                "chat-alpha": {
+                    "name": "Alpha", "release_date": "2026-10-02",
+                    "limit": {"context": 8000, "input": 6000, "output": 1000},
+                    "modalities": {"input": ["text", "image", "image"], "output": ["text"]},
+                    "tool_call": true, "reasoning": true
+                },
+                "chat-zulu": {
+                    "name": "Zulu", "release_date": "2026-10-02",
+                    "limit": {"context": 7000, "output": 1000},
+                    "modalities": {"output": ["text"]},
+                    "tool_call": true, "reasoning": false
+                },
+                "chat-older": {
+                    "name": "Older", "release_date": "2026-09",
+                    "limit": {"context": 7000, "output": 1000},
+                    "modalities": {"output": ["text"]}, "tool_call": true
+                },
+                "chat-undated": {
+                    "release_date": "2026-02-30",
+                    "limit": {"context": 5000, "output": 1000},
+                    "modalities": {"output": ["text"]}, "tool_call": true
+                },
+                "without-tools": {
+                    "limit": {"context": 5000, "output": 1000},
+                    "modalities": {"output": ["text"]}, "tool_call": false
+                },
+                "embedding": {
+                    "limit": {"context": 1000},
+                    "modalities": {"output": ["embedding"]}, "tool_call": true
+                },
+                "unknown-output": {
+                    "limit": {"context": 1000}, "tool_call": true
+                },
+                "unknown-tools": {
+                    "limit": {"context": 1000}, "modalities": {"output": ["text"]}
+                },
+                "absurd": {"limit": {"context": 100000001}},
+                "bad-input": {"limit": {"context": 1000, "input": 1001}},
+                "zero-input": {"limit": {"context": 1000, "input": 0}},
+                "bad-output": {"limit": {"context": 1000, "output": 1001}},
+                "malformed": {"limit": {"context": "1000"}},
+                "": {"limit": {"context": 1000}}
+            }
+        },
+        "other": {"models": {"other-model": {"limit": {"context": 3000}}}}
+    }"#;
+
+    pub(crate) fn discovery_fixture() -> ModelsDevSource {
+        cached_source(LIST_DOCUMENT, 0, 10)
+    }
+
+    #[test]
+    fn listing_and_lookup_share_limit_validation_and_cache_policy() {
+        let source = discovery_fixture();
+        let listed = source.list_models("google");
+        let ids: Vec<_> = listed.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "chat-alpha",
+                "chat-zulu",
+                "chat-older",
+                "chat-undated",
+                "embedding",
+                "unknown-output",
+                "unknown-tools",
+                "without-tools"
+            ]
+        );
+        let alpha = &listed[0];
+        assert_eq!(alpha.name.as_deref(), Some("Alpha"));
+        assert_eq!(alpha.limits, ModelLimits::new(8000, 6000, 1000));
+        assert_eq!(alpha.tools, Some(true));
+        assert_eq!(alpha.reasoning, Some(ReasoningSupport::Fixed));
+        assert_eq!(
+            alpha.input_modalities,
+            Some(vec![Modality::Text, Modality::Image])
+        );
+        assert_eq!(alpha.output_modalities, Some(vec![Modality::Text]));
+        assert_eq!(
+            source.lookup("google", &alpha.id).unwrap().max_input_tokens,
+            Some(6000)
+        );
+        assert_eq!(listed[1].limits.max_input_tokens, 7000);
+        assert_eq!(listed[2].release_date.as_deref(), Some("2026-09"));
+        assert_eq!(listed[3].release_date, None);
+        for id in [
+            "absurd",
+            "bad-input",
+            "zero-input",
+            "bad-output",
+            "malformed",
+            "",
+        ] {
+            assert!(source.lookup("google", &ModelId::new(id)).is_none());
+        }
+        assert!(source.list_models("missing").is_empty());
+        assert!(
+            source
+                .with_stale_policy(StalePolicy::RejectStale { max_age_ms: 5 })
+                .list_models("google")
+                .is_empty()
+        );
+    }
 
     #[derive(Debug)]
     struct FixedClock(u64);
