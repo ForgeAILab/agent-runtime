@@ -67,7 +67,7 @@ pub(crate) const AZURE: Vendor = vendor(
     OpenAiChatCompletions,
     "https://{resource_name}.openai.azure.com/openai/v1",
     Some("https://portal.azure.com/"),
-    false,
+    true,
 );
 pub(crate) const BASETEN: Vendor = vendor(
     "baseten",
@@ -158,7 +158,7 @@ pub(crate) const KILO: Vendor = vendor(
     OpenAiChatCompletions,
     "https://api.kilo.ai/api/gateway",
     Some("https://app.kilo.ai/"),
-    false,
+    true,
 );
 pub(crate) const LLM_GATEWAY: Vendor = vendor(
     "llmgateway",

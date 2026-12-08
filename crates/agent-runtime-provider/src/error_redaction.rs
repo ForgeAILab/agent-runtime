@@ -70,6 +70,14 @@ impl RequestCredentials {
         )
     }
 
+    /// Captures a bare credential in addition to its full header value.
+    pub(crate) fn with_secret(mut self, secret: &Secret) -> Self {
+        if !secret.expose().is_empty() {
+            self.0.push(secret.clone());
+        }
+        self
+    }
+
     /// Drops the whole reason on credential reflection, then normalizes and bounds it.
     pub(crate) fn reason(&self, raw: &str) -> Option<String> {
         let raw = raw.trim();

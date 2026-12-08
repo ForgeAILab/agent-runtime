@@ -39,6 +39,7 @@ pub mod catalog;
 pub mod citation;
 #[cfg(feature = "command-provider")]
 pub mod command;
+pub mod discovery;
 mod error_redaction;
 pub mod fake;
 pub mod gemini;

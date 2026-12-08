@@ -8,11 +8,13 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::discovery::ModelDiscoveryTransport;
 use crate::error_redaction::{self, HTTP_STATUS_KEY, PROVIDER_DETAIL_KEY, RequestCredentials};
 use crate::transport::{ByteStream, HttpRequest, HttpResponse, HttpTransport};
 use agent_runtime_core::provider::{ProviderError, ProviderErrorKind};
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use reqwest::Method;
 use url::{Host, Url};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -227,7 +229,11 @@ impl ReqwestTransport {
         Ok((url, host, addresses))
     }
 
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ProviderError> {
+    async fn send(
+        &self,
+        method: Method,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, ProviderError> {
         let credentials = RequestCredentials::from_request(&request);
         let (url, host, addresses) = self.validated_target(&request.url).await?;
         let client = reqwest::Client::builder()
@@ -243,13 +249,17 @@ impl ReqwestTransport {
                 )
             })?;
 
-        let mut builder = client.post(url).body(request.body);
+        let is_post = method == Method::POST;
+        let mut builder = client.request(method, url);
+        if is_post {
+            builder = builder.body(request.body);
+        }
         for (name, value) in request.headers {
             builder = builder.header(name, value);
         }
         let response = builder.send().await.map_err(map_reqwest_error)?;
         let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
+        if is_post && !(200..300).contains(&status) {
             let excerpt = read_bounded_error_body(response).await;
             return Err(classify_http_failure(status, &excerpt, &credentials));
         }
@@ -309,11 +319,24 @@ impl ReqwestTransport {
 #[async_trait]
 impl HttpTransport for ReqwestTransport {
     async fn post_stream(&self, request: HttpRequest) -> Result<ByteStream, ProviderError> {
-        Ok(self.send(request).await?.body)
+        Ok(self.send(Method::POST, request).await?.body)
     }
 
     async fn post_response(&self, request: HttpRequest) -> Result<HttpResponse, ProviderError> {
-        self.send(request).await
+        self.send(Method::POST, request).await
+    }
+}
+
+#[async_trait]
+impl ModelDiscoveryTransport for ReqwestTransport {
+    async fn get(&self, request: HttpRequest) -> Result<HttpResponse, ProviderError> {
+        if self.policy != DestinationPolicy::ConfiguredOrigin {
+            return Err(ProviderError::new(
+                ProviderErrorKind::BadRequest,
+                "model discovery requires a configured origin",
+            ));
+        }
+        self.send(Method::GET, request).await
     }
 }
 

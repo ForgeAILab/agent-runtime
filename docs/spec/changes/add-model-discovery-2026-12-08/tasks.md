@@ -14,7 +14,7 @@ completed_at:
 
 ## 3. Provider discovery
 
-- [ ] 3.1 Add bounded, origin-bound GET discovery for all four protocols and test requests, pagination, limits, and redaction.
+- [x] 3.1 Add bounded, origin-bound GET discovery for all four protocols and test requests, pagination, limits, and redaction.
 
 ## 4. Model selection
 

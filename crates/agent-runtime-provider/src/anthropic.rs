@@ -58,7 +58,7 @@ use super::ratelimit;
 use super::transport::{HttpRequest, HttpTransport};
 
 /// The Messages API version header sent with every request.
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// The output ceiling used when neither the request nor the model's
 /// capabilities name one. The Messages API requires `max_tokens`.
