@@ -7,6 +7,19 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-08
+
+### Added
+
+- A trusted vendor table shared by provider presets, with lookup by ID or
+  configured origin and presets for Z.AI and local OpenAI-compatible servers.
+- Cache-only models.dev vendor listings with release dates, modalities,
+  support for tools and reasoning, and separate input limits when declared.
+- Origin-pinned model discovery for Chat Completions, Responses, Anthropic,
+  and Gemini, with bounded pagination and typed authentication errors.
+- Catalog-enriched model choices with field provenance and offline profile
+  resolution that accepts explicit token limits.
+
 ## [0.15.0] - 2026-12-01
 
 ### Breaking

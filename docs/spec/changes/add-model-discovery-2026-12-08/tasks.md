@@ -23,5 +23,5 @@ completed_at:
 
 ## 5. Release and verification
 
-- [ ] 5.1 Prepare the workspace and changelog for v0.16.0.
+- [x] 5.1 Prepare the workspace and changelog for v0.16.0.
 - [ ] 5.2 Validate the change and run the available CI checks.
