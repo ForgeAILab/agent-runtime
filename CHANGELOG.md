@@ -7,6 +7,20 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-09
+
+### Added
+
+- `DiscoveredModel::context_tokens` and OpenAI-compatible `/models` gateway limit
+  parsing (`context_window`, `context_length`, `max_model_len`,
+  `max_context_tokens`, `max_context_window`, `max_input_tokens`,
+  `max_prompt_tokens`, `max_output_tokens`, `max_completion_tokens`,
+  `max_tokens`, nested `top_provider.*`, and `limits.{context,input,output}`),
+  passed through into `ChoiceLimits`.
+- `ModelsDevSource::find_model_by_id` for offline cross-provider lookup with
+  first-party maker priority and exact, case-insensitive, final-segment, and
+  separator-folded alias matching.
+
 ## [0.16.0] - 2026-12-08
 
 ### Added
