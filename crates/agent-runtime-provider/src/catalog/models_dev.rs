@@ -95,27 +95,7 @@ impl ModelsDevSource {
         };
         let mut models: Vec<_> = models
             .iter()
-            .filter_map(|(id, entry)| {
-                let (raw, limits) = parse_model(id, entry)?;
-                Some(CatalogModel {
-                    id: ModelId::new(id),
-                    name: entry
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|name| !name.trim().is_empty())
-                        .map(str::to_owned),
-                    release_date: entry
-                        .get("release_date")
-                        .and_then(Value::as_str)
-                        .filter(|date| valid_release_date(date))
-                        .map(str::to_owned),
-                    limits,
-                    tools: raw.tool_call,
-                    reasoning: raw.reasoning.map(reasoning_support),
-                    input_modalities: raw.input_modalities(),
-                    output_modalities: raw.output_modalities(),
-                })
-            })
+            .filter_map(|(id, entry)| catalog_model(id, entry))
             .collect();
         models.sort_by(|a, b| {
             b.release_date
@@ -129,6 +109,52 @@ impl ModelsDevSource {
                 .then_with(|| a.id.as_str().cmp(b.id.as_str()))
         });
         models
+    }
+
+    /// Searches all cached providers for a model matching `model_id`, checking
+    /// first-party makers before aggregators and applying exact, case-folded,
+    /// final-segment, and separator-folded matching in priority order.
+    pub fn find_model_by_id(&self, model_id: &str) -> Option<CatalogModel> {
+        let query = model_id.trim();
+        if query.is_empty() {
+            return None;
+        }
+        let (_, document) = self.load_document()?;
+        let providers = document.as_object()?;
+        let ordered = prioritized_providers(providers);
+        let query_segment = final_segment(query);
+        let query_folded = folded_model_alias(query);
+        let matches_tier = |tier: usize, id: &str| match tier {
+            0 => id == query,
+            1 => id.eq_ignore_ascii_case(query),
+            2 => final_segment(id).eq_ignore_ascii_case(query_segment),
+            _ => folded_model_alias(id) == query_folded,
+        };
+        let mut partial_fallback: Option<CatalogModel> = None;
+        for tier in 0..4 {
+            for models in &ordered {
+                for (id, entry) in *models {
+                    if !matches_tier(tier, id) {
+                        continue;
+                    }
+                    let Some(parsed) = catalog_model(id, entry) else {
+                        continue;
+                    };
+                    if parsed.limits.max_output_tokens > 0
+                        && parsed.limits.max_output_tokens < parsed.limits.context_tokens
+                    {
+                        return Some(parsed);
+                    }
+                    if partial_fallback.is_none() {
+                        partial_fallback = Some(parsed);
+                    }
+                }
+            }
+            if partial_fallback.is_some() {
+                return partial_fallback;
+            }
+        }
+        None
     }
 
     fn load_document(&self) -> Option<(CachedCatalog, Value)> {
@@ -304,6 +330,91 @@ struct RawModalities {
     input: Option<Vec<String>>,
     #[serde(default)]
     output: Option<Vec<String>>,
+}
+
+fn catalog_model(id: &str, entry: &Value) -> Option<CatalogModel> {
+    let (raw, limits) = parse_model(id, entry)?;
+    Some(CatalogModel {
+        id: ModelId::new(id),
+        name: entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned),
+        release_date: entry
+            .get("release_date")
+            .and_then(Value::as_str)
+            .filter(|date| valid_release_date(date))
+            .map(str::to_owned),
+        limits,
+        tools: raw.tool_call,
+        reasoning: raw.reasoning.map(reasoning_support),
+        input_modalities: raw.input_modalities(),
+        output_modalities: raw.output_modalities(),
+    })
+}
+
+const CANONICAL_MODEL_MAKERS: &[&str] = &[
+    "anthropic",
+    "openai",
+    "google",
+    "deepseek",
+    "xai",
+    "zai",
+    "mistral",
+    "zhipuai",
+    "alibaba",
+    "moonshotai",
+    "minimax",
+    "cohere",
+];
+
+fn prioritized_providers(providers: &Map<String, Value>) -> Vec<&Map<String, Value>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ordered = Vec::new();
+    let mut push = |provider_id: &str| {
+        if !seen.insert(provider_id.to_owned()) {
+            return;
+        }
+        if let Some(models) = providers
+            .get(provider_id)
+            .and_then(|provider| provider.get("models"))
+            .and_then(Value::as_object)
+        {
+            ordered.push(models);
+        }
+    };
+    for provider_id in CANONICAL_MODEL_MAKERS {
+        push(provider_id);
+    }
+    for vendor in crate::vendors::list_vendors() {
+        if let Some(catalog_id) = vendor.catalog_id {
+            push(catalog_id);
+        }
+    }
+    for (provider_id, provider) in providers {
+        if seen.contains(provider_id) {
+            continue;
+        }
+        if let Some(models) = provider.get("models").and_then(Value::as_object) {
+            ordered.push(models);
+        }
+    }
+    ordered
+}
+
+fn final_segment(value: &str) -> &str {
+    value.rsplit('/').next().unwrap_or(value)
+}
+
+fn folded_model_alias(value: &str) -> String {
+    final_segment(value)
+        .chars()
+        .map(|character| match character {
+            '.' | '_' | '-' => '-',
+            character => character.to_ascii_lowercase(),
+        })
+        .collect()
 }
 
 fn vendor_models<'a>(document: &'a Value, provider: &str) -> Option<&'a Map<String, Value>> {
@@ -813,5 +924,63 @@ pub(crate) mod tests {
         // A later snapshot sees the new revision.
         let later = catalog.resolve("openai", &ModelId::new("gpt-x")).unwrap();
         assert_eq!(later.limits.context_tokens, 8_000);
+    }
+
+    #[test]
+    fn find_model_by_id_prefers_first_party_makers_and_matches_normalized_aliases() {
+        let doc = r#"{
+            "azure": {
+                "models": {
+                    "deepseek-v4-flash": {
+                        "name": "Azure DeepSeek V4 Flash",
+                        "limit": { "context": 1000000, "output": 384000 },
+                        "tool_call": true,
+                        "reasoning": true
+                    }
+                }
+            },
+            "deepseek": {
+                "models": {
+                    "deepseek-v4-flash": {
+                        "name": "DeepSeek V4 Flash",
+                        "limit": { "context": 1048576, "output": 393216 },
+                        "tool_call": true,
+                        "reasoning": true
+                    },
+                    "deepseek-v4.1-flash": {
+                        "name": "DeepSeek V4.1 Flash",
+                        "limit": { "context": 1048576, "output": 393216 },
+                        "tool_call": true,
+                        "reasoning": true
+                    }
+                }
+            }
+        }"#;
+        let source = cached_source(doc, 0, 10);
+
+        let exact = source.find_model_by_id("deepseek-v4-flash").unwrap();
+        assert_eq!(exact.name.as_deref(), Some("DeepSeek V4 Flash"));
+        assert_eq!(
+            exact.limits,
+            ModelLimits::new(1_048_576, 1_048_576, 393_216)
+        );
+
+        let cased = source.find_model_by_id("DeepSeek-V4-Flash").unwrap();
+        assert_eq!(cased.limits, exact.limits);
+
+        let prefixed = source
+            .find_model_by_id("deepseek/deepseek-v4-flash")
+            .unwrap();
+        assert_eq!(prefixed.limits, exact.limits);
+
+        let folded = source.find_model_by_id("deepseek-v4-1-flash").unwrap();
+        assert_eq!(folded.name.as_deref(), Some("DeepSeek V4.1 Flash"));
+        assert_eq!(
+            folded.limits,
+            ModelLimits::new(1_048_576, 1_048_576, 393_216)
+        );
+
+        assert!(source.find_model_by_id("   ").is_none());
+        assert!(source.find_model_by_id("nonexistent-model").is_none());
     }
 }

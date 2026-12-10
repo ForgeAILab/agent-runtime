@@ -151,11 +151,15 @@ fn model_choice(
         ))
     } else {
         discovered
-            .filter(|model| model.max_input_tokens.is_some() || model.max_output_tokens.is_some())
+            .filter(|model| {
+                model.context_tokens.is_some()
+                    || model.max_input_tokens.is_some()
+                    || model.max_output_tokens.is_some()
+            })
             .map(|model| {
                 Sourced::new(
                     ChoiceLimits {
-                        context_tokens: None,
+                        context_tokens: model.context_tokens,
                         max_input_tokens: model.max_input_tokens,
                         max_output_tokens: model.max_output_tokens,
                     },
@@ -223,6 +227,7 @@ mod tests {
         DiscoveredModel {
             id: ModelId::new(id),
             display_name: None,
+            context_tokens: None,
             max_input_tokens: None,
             max_output_tokens: None,
         }
@@ -386,6 +391,30 @@ mod tests {
         assert_eq!(
             profile.provenance[&ProfileField::Capabilities].confidence,
             FieldConfidence::Fallback
+        );
+    }
+
+    #[test]
+    fn provider_reported_context_tokens_flow_into_custom_choices() {
+        let catalog = discovery_fixture();
+        let advertised = DiscoveredModel {
+            context_tokens: Some(1_048_576),
+            max_input_tokens: Some(1_048_576),
+            max_output_tokens: Some(256_000),
+            ..discovered("selected-large")
+        };
+        let choices = build_model_choices(&LOCAL, Some(&[advertised]), &catalog);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0].limits,
+            Some(Sourced::new(
+                ChoiceLimits {
+                    context_tokens: Some(1_048_576),
+                    max_input_tokens: Some(1_048_576),
+                    max_output_tokens: Some(256_000),
+                },
+                ChoiceSource::Provider
+            ))
         );
     }
 }

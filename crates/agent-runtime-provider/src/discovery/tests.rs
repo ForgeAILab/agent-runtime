@@ -71,6 +71,7 @@ async fn openai_protocols_list_at_the_configured_base() {
             [DiscoveredModel {
                 id: ModelId::new("model"),
                 display_name: Some("Model".into()),
+                context_tokens: None,
                 max_input_tokens: None,
                 max_output_tokens: None,
             }]
@@ -173,14 +174,16 @@ async fn gemini_paginates_and_carries_generation_limits() {
             DiscoveredModel {
                 id: ModelId::new("gemini-chat"),
                 display_name: Some("Gemini Chat".into()),
+                context_tokens: None,
                 max_input_tokens: Some(100_000),
-                max_output_tokens: Some(8000)
+                max_output_tokens: Some(8000),
             },
             DiscoveredModel {
                 id: ModelId::new("gemini-other"),
                 display_name: None,
+                context_tokens: None,
                 max_input_tokens: None,
-                max_output_tokens: None
+                max_output_tokens: None,
             },
         ]
     );
@@ -407,4 +410,78 @@ async fn reqwest_discovery_requires_an_origin_pin_before_dns() {
             ProviderErrorKind::BadRequest | ProviderErrorKind::Network
         ));
     }
+}
+
+#[tokio::test]
+async fn openai_compatible_discovery_reads_gateway_limits_and_ignores_malformed_caps() {
+    let payload = json!({
+        "data": [
+            {
+                "id": "selected-large",
+                "display_name": "Selected Large",
+                "context_window": 1_048_576,
+                "max_output_tokens": 256_000,
+                "limits": { "context": 1_048_576, "input": 1_048_576, "output": 256_000 }
+            },
+            {
+                "id": "claude-premium",
+                "name": "Claude Premium",
+                "max_model_len": 1_000_000
+            },
+            {
+                "id": "openrouter-model",
+                "context_length": 200_000,
+                "top_provider": { "context_length": 1_000_000, "max_completion_tokens": 64_000 }
+            },
+            {
+                "id": "broken-limits",
+                "context_length": 0,
+                "max_output_tokens": -5,
+                "max_tokens": "8000",
+                "max_input_tokens": 100_000_001
+            }
+        ]
+    });
+    let transport = FakeTransport::new([page(&payload.to_string())]);
+    let models = discover_models(
+        &transport,
+        VendorProtocol::OpenAiChatCompletions,
+        BASE,
+        Some(&Secret::new(KEY)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        models,
+        [
+            DiscoveredModel {
+                id: ModelId::new("selected-large"),
+                display_name: Some("Selected Large".into()),
+                context_tokens: Some(1_048_576),
+                max_input_tokens: Some(1_048_576),
+                max_output_tokens: Some(256_000),
+            },
+            DiscoveredModel {
+                id: ModelId::new("claude-premium"),
+                display_name: Some("Claude Premium".into()),
+                context_tokens: Some(1_000_000),
+                max_input_tokens: None,
+                max_output_tokens: None,
+            },
+            DiscoveredModel {
+                id: ModelId::new("openrouter-model"),
+                display_name: None,
+                context_tokens: Some(200_000),
+                max_input_tokens: None,
+                max_output_tokens: Some(64_000),
+            },
+            DiscoveredModel {
+                id: ModelId::new("broken-limits"),
+                display_name: None,
+                context_tokens: None,
+                max_input_tokens: None,
+                max_output_tokens: None,
+            },
+        ]
+    );
 }

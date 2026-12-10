@@ -10,6 +10,7 @@ use agent_runtime_core::store::Secret;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde::Deserialize;
+use serde_json::Value;
 use url::Url;
 
 use crate::anthropic::ANTHROPIC_VERSION;
@@ -35,11 +36,12 @@ pub trait ModelDiscoveryTransport: Send + Sync + fmt::Debug {
     async fn get(&self, request: HttpRequest) -> Result<HttpResponse, ProviderError>;
 }
 
-/// One model advertised by a provider. Input and output caps are independent.
+/// One model advertised by a provider. Context, input, and output caps are independent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredModel {
     pub id: ModelId,
     pub display_name: Option<String>,
+    pub context_tokens: Option<u32>,
     pub max_input_tokens: Option<u32>,
     pub max_output_tokens: Option<u32>,
 }
@@ -192,16 +194,10 @@ async fn fetch_page(
 
 #[derive(Deserialize)]
 struct ModelList {
-    data: Vec<ListedModel>,
+    data: Vec<Value>,
     #[serde(default)]
     has_more: bool,
     last_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ListedModel {
-    id: String,
-    display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -243,6 +239,7 @@ fn read_page(
                 models.push(DiscoveredModel {
                     id: checked_model_id(id.to_owned())?,
                     display_name: model.display_name.filter(|name| !name.trim().is_empty()),
+                    context_tokens: None,
                     max_input_tokens: reported_limit(model.input_token_limit),
                     max_output_tokens: reported_limit(model.output_token_limit),
                 });
@@ -254,13 +251,8 @@ fn read_page(
         }
         _ => {
             let page: ModelList = serde_json::from_slice(body).map_err(invalid_json)?;
-            for model in page.data {
-                models.push(DiscoveredModel {
-                    id: checked_model_id(model.id)?,
-                    display_name: model.display_name.filter(|name| !name.trim().is_empty()),
-                    max_input_tokens: None,
-                    max_output_tokens: None,
-                });
+            for entry in &page.data {
+                models.push(parse_listed_model(entry)?);
             }
             if protocol == VendorProtocol::AnthropicMessages && page.has_more {
                 let cursor = page
@@ -274,6 +266,49 @@ fn read_page(
             Ok(None)
         }
     }
+}
+
+fn parse_listed_model(entry: &Value) -> Result<DiscoveredModel, ProviderError> {
+    let id = entry
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| malformed("provider model listing response was malformed"))?;
+    let display_name = ["display_name", "name"].iter().find_map(|field| {
+        entry
+            .get(*field)
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned)
+    });
+    let nested = entry.get("top_provider");
+    let limits = entry.get("limits");
+    let read = |source: &Value, fields: &[&str]| {
+        fields
+            .iter()
+            .find_map(|field| reported_limit(source.get(*field).and_then(Value::as_u64)))
+    };
+    const CONTEXT_FIELDS: &[&str] = &[
+        "context_length",
+        "context_window",
+        "max_model_len",
+        "max_context_tokens",
+        "max_context_window",
+    ];
+    const INPUT_FIELDS: &[&str] = &["max_input_tokens", "max_prompt_tokens"];
+    const OUTPUT_FIELDS: &[&str] = &["max_output_tokens", "max_completion_tokens", "max_tokens"];
+    Ok(DiscoveredModel {
+        id: checked_model_id(id.to_owned())?,
+        display_name,
+        context_tokens: read(entry, CONTEXT_FIELDS)
+            .or_else(|| nested.and_then(|source| read(source, CONTEXT_FIELDS)))
+            .or_else(|| limits.and_then(|source| read(source, &["context"]))),
+        max_input_tokens: read(entry, INPUT_FIELDS)
+            .or_else(|| nested.and_then(|source| read(source, INPUT_FIELDS)))
+            .or_else(|| limits.and_then(|source| read(source, &["input"]))),
+        max_output_tokens: read(entry, OUTPUT_FIELDS)
+            .or_else(|| nested.and_then(|source| read(source, OUTPUT_FIELDS)))
+            .or_else(|| limits.and_then(|source| read(source, &["output"]))),
+    })
 }
 
 fn checked_model_id(id: String) -> Result<ModelId, ProviderError> {
