@@ -29,6 +29,8 @@
   traits
 - `agent-runtime-ability`: descriptor-first abilities and lazy, policy-checked
   activation. Depends on the registry kernel alone by default.
+- `agent-runtime-plugins` inspects local bundles and materializes reviewed file
+  skills outside the default runtime dependency graph.
 - `agent-runtime-provider`: provider adapters, injectable transport, retry
   classification, optional remote catalog sources, and an opt-in
   process-bounded provider mechanism for consumer-owned model CLI protocols

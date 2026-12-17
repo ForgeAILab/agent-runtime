@@ -61,6 +61,7 @@ jobs:
           -p agent-runtime-registry
           -p agent-runtime-core
           -p agent-runtime-ability
+          -p agent-runtime-plugins
           -p agent-runtime-provider
           -p agent-runtime-context
           -p agent-runtime-lcm
@@ -72,6 +73,7 @@ jobs:
           -p agent-runtime-registry
           -p agent-runtime-core
           -p agent-runtime-ability
+          -p agent-runtime-plugins
           -p agent-runtime-provider
           -p agent-runtime-context
           -p agent-runtime-lcm

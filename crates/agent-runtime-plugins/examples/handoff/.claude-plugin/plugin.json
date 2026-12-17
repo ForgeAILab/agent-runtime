@@ -1,0 +1,6 @@
+{
+  "name": "handoff",
+  "author": { "name": "Agent Runtime contributors" },
+  "version": "0.1.0",
+  "description": "Summarize a project and pick up its next step."
+}

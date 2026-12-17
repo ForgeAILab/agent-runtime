@@ -7,6 +7,12 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+### Added
+
+- Offline bundle inspection and reviewed skill imports in the optional
+  `agent-runtime-plugins` library and `agent-plugins` command. See the
+  [compatibility guide](docs/plugin-bundles.md).
+
 ## [0.16.1] - 2026-12-09
 
 ### Added
