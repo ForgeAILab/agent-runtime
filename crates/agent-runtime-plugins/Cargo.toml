@@ -1,0 +1,32 @@
+[package]
+name = "agent-runtime-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Offline inspection and reviewed import of community agent skills and plugin bundles"
+include = ["src/**", "tests/**", "examples/**", "examples/handoff/.claude-plugin/plugin.json"]
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+agent-runtime-ability = { workspace = true, features = ["skill-files"] }
+agent-runtime-registry.workspace = true
+serde.workspace = true
+# Imported manifests are untrusted. Require the RUSTSEC-2026-0650 fix.
+serde_json = "1.0.157"
+sha2.workspace = true
+thiserror.workspace = true
+yaml_serde = "0.10.7"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agent-plugins"
+path = "src/main.rs"
