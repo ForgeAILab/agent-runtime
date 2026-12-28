@@ -7,6 +7,8 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-28
+
 ### Added
 
 - `DelegationCoordinator::steer` sends input to a running child's current
