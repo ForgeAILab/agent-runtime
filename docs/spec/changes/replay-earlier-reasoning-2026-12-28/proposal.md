@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-28T23:11:32Z
-updated_at: 2026-12-28T23:11:32Z
+updated_at: 2026-12-28T23:46:34Z
 ---
 
 # Proposal: Send a model its earlier reasoning back
