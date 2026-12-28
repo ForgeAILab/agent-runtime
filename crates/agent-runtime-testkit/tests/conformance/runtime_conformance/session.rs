@@ -193,7 +193,7 @@ async fn queued_interrupted_turn_does_not_contaminate_history() {
             ]),
         ],
     ));
-    let runtime = build(provider, RecordingObserver::shared());
+    let runtime = build(provider.clone(), RecordingObserver::shared());
     let session = runtime.start_session(StartSession::new()).await.unwrap();
     let mut stream = session.subscribe();
     let serving = session.send(UserInput::text("serving")).unwrap();
@@ -202,6 +202,15 @@ async fn queued_interrupted_turn_does_not_contaminate_history() {
             break;
         }
     }
+    // The attempt is announced before the provider is called. Interrupting in
+    // between would leave the blocking script for the third turn to consume.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while provider.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the serving turn must reach the provider");
 
     let queued = session
         .send(UserInput::text("must-never-enter-history"))
@@ -221,10 +230,13 @@ async fn queued_interrupted_turn_does_not_contaminate_history() {
             .iter()
             .all(|message| message.joined_text() != "must-never-enter-history")
     );
-    session
-        .run(UserInput::text("third"))
-        .await
-        .expect("the session remains usable after turn-local interrupts");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        session.run(UserInput::text("third")),
+    )
+    .await
+    .expect("the third turn must not block")
+    .expect("the session remains usable after turn-local interrupts");
     assert!(
         session
             .history()
