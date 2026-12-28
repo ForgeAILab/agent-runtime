@@ -582,7 +582,7 @@ pub(crate) fn measure(root: &Path, fixture: fixture::Fixture) -> Report {
     let s123_s4_s5_before = packed(root, &fixture, false, 3, 2);
     let s123_s4_s5_after = packed(root, &fixture, true, 3, 3);
     let gate_ratio = (l1.physical_bytes != 0)
-        .then(|| s123_s4_s5_after.physical_bytes as f64 / l1.physical_bytes as f64);
+        .then_some(s123_s4_s5_after.physical_bytes as f64 / l1.physical_bytes as f64);
     let head = fixture.after[0].1.heads.values().next().unwrap();
     let provider_cache_enabled = fixture.name != "A";
     // Task-1.4 archived simulator payload delta. All A/B records are in the

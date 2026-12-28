@@ -1845,14 +1845,6 @@ fn condensation_commit(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn public_lcm_conformance_suite_passes() {
-        super::assert_lcm_conformance().await;
-    }
-}
-
 /// One-shot failure boundary for testing a durable hard-admission intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LcmCommitFault {
@@ -1997,5 +1989,13 @@ impl LcmWriter for FaultInjectingLcmStore {
         from: LcmSequence,
     ) -> Result<agent_runtime_lcm::TruncateResult, LcmError> {
         self.inner.truncate_from(view, from).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn public_lcm_conformance_suite_passes() {
+        super::assert_lcm_conformance().await;
     }
 }

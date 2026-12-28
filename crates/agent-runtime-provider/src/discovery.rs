@@ -155,7 +155,7 @@ async fn fetch_page(
     };
 
     tokio::time::timeout(timeout, async {
-        let response = transport.get(request).await.map_err(&sanitize)?;
+        let response = transport.get(request).await.map_err(sanitize)?;
         let kind = match response.status {
             200..=299 => None,
             401 | 403 => Some(ProviderErrorKind::Auth),
@@ -175,7 +175,7 @@ async fn fetch_page(
         let mut body = Vec::new();
         let mut chunks = response.body;
         while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(&sanitize)?;
+            let chunk = chunk.map_err(sanitize)?;
             if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
                 return Err(malformed("provider model listing response exceeded 4 MiB"));
             }

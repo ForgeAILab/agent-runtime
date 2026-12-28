@@ -662,7 +662,7 @@ async fn volatile_sync_controls_complete_after_the_task_exhausts_its_cooperative
     let journal = InMemorySessionJournal::protected(JournalStorageId::new("cooperative-budget"));
     std::future::poll_fn(|cx| {
         for _ in 0..1024 {
-            let mut consume = Box::pin(tokio::task::consume_budget());
+            let mut consume = std::pin::pin!(tokio::task::consume_budget());
             if consume.as_mut().poll(cx).is_pending() {
                 journal.compact().unwrap();
                 return Poll::Ready(());
