@@ -14,6 +14,12 @@ contain breaking changes and are coordinated with consumer proposals.
   `SteerReceipt` without starting another task, or a `ChildSteerRejection`
   with the reason and original input.
 
+### Fixed
+
+- Compaction no longer evicts a note kept inside an older turn on its own.
+  Doing so split the turn's conversation group, and the request failed with
+  `invalid_pairing` on every later turn of the session.
+
 ## [0.16.1] - 2026-12-09
 
 ### Added

@@ -1110,6 +1110,9 @@ fn stage_strip_prior_reasoning(
 /// Stage 1: evicts optional, unpaired `Memory`/`Retrieval`/`Continuation`
 /// fragments outright — content with no summarization value — lowest
 /// [`ContextFragment::sort_key`] (oldest/least important) first.
+///
+/// A fragment in a conversation group stays: a sent note kept beside its
+/// response belongs to that turn, and a group is only ever removed whole.
 fn stage_evict(
     fragments: &mut Vec<ContextFragment>,
     size_of: &dyn Fn(&ContextFragment) -> u32,
@@ -1125,6 +1128,7 @@ fn stage_evict(
             .enumerate()
             .filter(|(_, f)| {
                 f.requirement == Requirement::Optional
+                    && f.conversation_group.is_none()
                     && f.pairing_ids().is_empty()
                     && matches!(
                         f.kind,
@@ -2923,6 +2927,65 @@ mod tests {
             .expect("compact_with_sizer must size framing accurately and fit input_budget");
         assert!(plan.input_tokens() <= 250);
         assert!(!plan.compaction_outcome().evicted.is_empty());
+    }
+
+    /// A todo plan sent in an earlier turn is kept in place as an optional
+    /// `Continuation` fragment of that turn's group. Evicting it alone split
+    /// the group, so every later request of the session was refused.
+    #[test]
+    fn a_note_kept_inside_an_older_turn_does_not_split_its_group() {
+        let sizer = CharRatioSizer::default();
+        let older = ConversationGroupId::new("turn:0");
+        let mut note = ContextFragment::new(
+            "sent-note:1:0000",
+            FragmentKind::Continuation,
+            FragmentSource::Host,
+            RegistryRevision::new("n0"),
+            FragmentContent::Text("<todo_plan>unfinished</todo_plan>".to_owned()),
+        )
+        .optional()
+        .in_conversation_group(older.clone());
+        note.position =
+            crate::fragment::ContextPosition::new(crate::fragment::ContextLane::Conversation, 0);
+        let mut fragments = vec![required_system("sys", "ok"), note];
+        for index in 0..4u64 {
+            let mut message = history_fragment(
+                &format!("history:{index}"),
+                index as i32,
+                &format!("{index}{}", "x".repeat(400)),
+            );
+            message.conversation_group = Some(older.clone());
+            fragments.push(message);
+        }
+
+        let total = total_input_tokens(&fragments, &sizer);
+        let evicted = |budget: u32| {
+            let profile = test_profile(budget + 50, budget + 50, 50);
+            let context = ContextPolicy::new(RegistryRevision::new("policy-1"), 50, 0);
+            let compaction = CompactionPolicy::new(RegistryRevision::new("cp-1"), budget, budget);
+            let compactor = StructuralCompactor::new(compaction);
+            ContextPlanner::new(&profile, &sizer, context)
+                .with_compactor(&compactor)
+                .plan(fragments.clone())
+                .expect("the group is kept or removed whole")
+                .compaction_outcome()
+                .evicted
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        // Slightly over budget, the note was the first thing to go; well over,
+        // the whole turn goes. Either way the group is never split.
+        for budget in [total - 1, 60] {
+            let evicted = evicted(budget);
+            let note = evicted.iter().any(|id| id == "sent-note:1:0000");
+            let messages = evicted
+                .iter()
+                .filter(|id| id.starts_with("history:"))
+                .count();
+            assert_eq!(messages, if note { 4 } else { 0 }, "{budget}: {evicted:?}");
+        }
+        assert!(!evicted(60).is_empty());
     }
 
     /// A bounded fragment, an evicted fragment, and an untouched fragment, with
