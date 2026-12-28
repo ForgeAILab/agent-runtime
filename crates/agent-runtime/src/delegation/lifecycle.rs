@@ -223,14 +223,7 @@ impl DelegationCoordinator {
                 }
             }
         };
-        self.inner.parent.inner().emitter.emit(
-            None,
-            RuntimeEvent::ChildProgress {
-                child: child.clone(),
-                phase: ChildPhase::TurnStarted,
-            },
-        );
-        self.spawn_returned_input_collector(child.clone(), handle, turn);
+        self.track_child_turn(child.clone(), handle, turn, ChildPhase::TurnStarted);
         Ok(())
     }
 
@@ -268,16 +261,10 @@ impl DelegationCoordinator {
         let turn = turn.ok_or_else(|| {
             RuntimeError::internal("durable child resume did not return a tracked turn")
         })?;
-        self.inner.parent.inner().emitter.emit(
-            None,
-            RuntimeEvent::ChildProgress {
-                child: child.clone(),
-                phase: ChildPhase::ResumeStarted {
-                    child_session: handle.id().clone(),
-                },
-            },
-        );
-        self.spawn_returned_input_collector(child.clone(), handle, turn);
+        let phase = ChildPhase::ResumeStarted {
+            child_session: handle.id().clone(),
+        };
+        self.track_child_turn(child.clone(), handle, turn, phase);
         // `bind_child` persisted the live binding before scheduling the exact
         // checkpoint turn. The collector/monitor owns later status writes;
         // another save here would create a post-scheduling failure point
@@ -650,6 +637,7 @@ impl DelegationCoordinator {
                 .ok_or_else(|| unknown_child(child))?;
             entry.binding = ChildBinding::Live {
                 handle: handle.clone(),
+                turn: None,
                 _runtime: runtime,
             };
             entry.uses_shared_capacity = uses_shared_capacity;
@@ -1016,6 +1004,7 @@ impl DelegationCoordinator {
                 ChildEntry {
                     binding: ChildBinding::Live {
                         handle: handle.clone(),
+                        turn: None,
                         _runtime: runtime,
                     },
                     status: status_tx,
@@ -1098,14 +1087,7 @@ impl DelegationCoordinator {
                 return Err(error);
             }
         };
-        self.inner.parent.inner().emitter.emit(
-            None,
-            RuntimeEvent::ChildProgress {
-                child: child.clone(),
-                phase: ChildPhase::TurnStarted,
-            },
-        );
-        self.spawn_returned_input_collector(child.clone(), handle.clone(), turn);
+        self.track_child_turn(child.clone(), handle.clone(), turn, ChildPhase::TurnStarted);
         Ok(handle)
     }
 

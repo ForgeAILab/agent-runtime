@@ -579,6 +579,73 @@ async fn child_completion_without_backend_keeps_the_provider_loop() {
 }
 
 #[tokio::test]
+async fn steering_an_external_child_is_refused_while_its_backend_is_serving() {
+    #[derive(Debug)]
+    struct ExternalChild(Arc<ScriptedBackend>);
+
+    impl ChildRuntimeFactory for ExternalChild {
+        fn child_builder(&self, spec: &ChildSpec) -> Result<RuntimeBuilder, RuntimeError> {
+            Ok(ChildFactory(Arc::new(Stores::default()))
+                .child_builder(spec)?
+                .external_agent(self.0.clone()))
+        }
+    }
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let backend = ScriptedBackend::steps(vec![
+        DispatchStep::Signal(started.clone()),
+        DispatchStep::Wait(release.clone()),
+        text("finished"),
+        completed(),
+    ]);
+    let runtime = parent_runtime(
+        Arc::new(FakeProvider::text_reply("parent")),
+        None,
+        Arc::new(Stores::default()),
+        CountingTool::new("count"),
+    );
+    let parent = runtime.start_session(StartSession::new()).await.unwrap();
+    let coordinator = DelegationCoordinator::new(
+        &parent,
+        Arc::new(ExternalChild(backend.clone())),
+        DelegationConfig::default(),
+    )
+    .unwrap();
+    let SpawnOutcome::Spawned { child, .. } = coordinator
+        .spawn(ChildSpec {
+            task: UserInput::text("external task"),
+            model: ChildModelSelection::Inherit,
+            limits: ChildLimits::turns(1),
+            tools: ToolViewScope::ReadOnly,
+            workspace: WorkspacePolicy::ReadOnlyView,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected an external child");
+    };
+    tokio::time::timeout(CANCELLED_TURN_WATCHDOG, started.notified())
+        .await
+        .unwrap();
+    let input = UserInput::text("not for the backend");
+    let refused = coordinator.steer(&child, input.clone()).await.unwrap_err();
+    assert_eq!(
+        refused.reason,
+        agent_runtime::delegation::ChildSteerRejectionReason::ExternalAgent
+    );
+    assert_eq!(refused.into_input(), input);
+    release.notify_one();
+    let status = coordinator.wait(&child).await.unwrap();
+    assert_eq!(status.last_result.as_deref(), Some("finished"));
+    assert_eq!(
+        backend.inputs.lock().unwrap().as_slice(),
+        [UserInput::text("external task")]
+    );
+    parent.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn busy_and_stale_child_admission_match_provider_sessions() {
     for external in [false, true] {
         let started = Arc::new(Notify::new());

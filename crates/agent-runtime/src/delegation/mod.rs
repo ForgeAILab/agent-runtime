@@ -3,15 +3,17 @@
 //! A [`DelegationCoordinator`] is created by a host for one parent session.
 //! It spawns children as full runtime sessions — built by the host's
 //! [`ChildRuntimeFactory`], scoped by the runtime — and exposes the
-//! spec-contracted lifecycle operations: spawn, list, follow up, wait, fetch
-//! result, and stop, addressed by stable [`ChildId`].
+//! lifecycle operations by stable [`ChildId`]. Use [`DelegationCoordinator::steer`]
+//! for the current provider-backed turn, [`DelegationCoordinator::follow_up`]
+//! for a new task on an idle child, and [`DelegationCoordinator::resume`] for
+//! an interrupted checkpoint. None falls back to another.
 //!
 //! Guarantees, per the `agent-delegation` capability spec:
 //! - Depth-one by default: a coordinator cannot be built for a child session,
 //!   child views never retain delegation-management tools, and every
 //!   operation re-checks the requesting session's parent link fail-closed.
-//! - Spawn, follow-up, and stop pass the same composed authorization path
-//!   tool invocation uses, fail-closed when no authorizer covers them.
+//! - Spawn, steer, follow-up, resume, and stop pass the composed authorization path
+//!   used for tools and fail closed when no authorizer covers them.
 //! - Attributed lifecycle events are emitted on the parent session's stream,
 //!   and a final child result is never dropped by progress coalescing.
 //! - Concurrency caps are enforced with reject-by-default capacity results.
@@ -122,12 +124,14 @@ mod monitor;
 mod persistence;
 #[cfg(test)]
 mod retirement_tests;
+mod steering;
 mod types;
 
 pub use crate::runtime::transcript::ChildHistoryObservation;
 pub use history::{ChildHistorySnapshot, ChildHistorySubscription};
 use monitor::*;
 use persistence::*;
+pub use steering::{ChildSteerRejection, ChildSteerRejectionReason};
 pub use types::{
     CapacityPolicy, ChildCompletionAdmission, ChildCompletionAdmissionRequest, ChildDurability,
     ChildNeedsInputProjection, ChildOutcomeCursor, ChildOutcomeIdentity, ChildOutcomeKey,

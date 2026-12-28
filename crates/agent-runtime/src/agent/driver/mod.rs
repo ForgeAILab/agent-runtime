@@ -601,6 +601,11 @@ impl Driver {
         self
     }
 
+    #[cfg(feature = "external-agent")]
+    pub(crate) fn uses_external_agent(&self) -> bool {
+        self.external.is_some()
+    }
+
     pub(crate) fn steer_limits(&self) -> SteerLimits {
         self.config.steer_limits
     }

@@ -196,9 +196,9 @@ pub mod prelude {
     pub use crate::delegation::{
         CapacityPolicy, ChildCompletionAdmission, ChildCompletionAdmissionRequest,
         ChildOutcomeCursor, ChildOutcomeIdentity, ChildOutcomeKey, ChildRuntimeFactory, ChildState,
-        ChildStatus, ChildTaskOutcome, ChildTaskResult, DELEGATION_PERMISSION, DelegationCapacity,
-        DelegationConfig, DelegationCoordinator, DelegationLimits, DelegationWaitOptions,
-        SpawnOutcome,
+        ChildStatus, ChildSteerRejection, ChildSteerRejectionReason, ChildTaskOutcome,
+        ChildTaskResult, DELEGATION_PERMISSION, DelegationCapacity, DelegationConfig,
+        DelegationCoordinator, DelegationLimits, DelegationWaitOptions, SpawnOutcome,
     };
     pub use crate::provider::fake::FakeProvider;
     pub use crate::provider::gemini::{GeminiInteractionsConfig, GeminiInteractionsProvider};

@@ -380,6 +380,7 @@ reconciles a catalog that may lag its protected child checkpoint after abrupt
 process loss, restores returned interactions, and constructs no providers.
 Then use:
 
+- `steer(child, input)` for the running child's current provider-backed turn;
 - `follow_up(child, input)` for a new task turn on an idle retained child;
 - `resume(child)` only for an interrupted exact checkpoint;
 - `spawn(spec)` only when a new child identity is intended.

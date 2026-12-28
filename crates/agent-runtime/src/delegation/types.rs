@@ -979,6 +979,9 @@ pub(super) enum ChildBinding {
     /// Process-owned execution/session handle currently bound to the record.
     Live {
         handle: SessionHandle,
+        // Identity of the last task submitted on this binding. An exact
+        // resume has the same TurnId but a new in-process execution.
+        turn: Option<Arc<TurnId>>,
         // Keeps the child's runtime composition alive for the binding.
         _runtime: Runtime,
     },

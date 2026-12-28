@@ -248,6 +248,15 @@ the exact `UserInput`. Steering never mutates an in-flight provider request:
 the driver drains FIFO input only at a protected provider/tool boundary and
 continues under the same `TurnId`.
 
+For a running child, `coordinator.steer(&child, input).await` authorizes
+`delegation.steer` and returns the same `SteerReceipt`. Watch the child's
+stream (`coordinator.child_events(&child)`) for its disposition. The steer
+uses the current provider-backed turn, even on the child's last allowed task.
+It never starts a new task or follows a turn change during authorization.
+`ChildSteerRejection` returns a typed `reason` and the original input via
+`into_input()`. For `Turn(SteerRejectionReason::NoActiveTurn)`, a host can
+check for an idle child and explicitly choose `follow_up` instead.
+
 Delegated children become durable when the host's `ChildRuntimeFactory`
 provides both stores. The parent snapshot then carries a bounded,
 redaction-safe child catalog while each child keeps its canonical history and

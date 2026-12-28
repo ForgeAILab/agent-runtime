@@ -1,5 +1,7 @@
 //! Provider, runtime, goal, and delegation conformance in one harness.
 
+#[path = "conformance/child_steering.rs"]
+mod child_steering;
 #[path = "conformance/delegation_conformance.rs"]
 mod delegation_conformance;
 #[path = "conformance/goal_conformance.rs"]

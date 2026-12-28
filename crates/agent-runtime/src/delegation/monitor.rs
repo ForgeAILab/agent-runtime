@@ -1,16 +1,33 @@
 use super::*;
 
 impl DelegationCoordinator {
-    /// Lossless control path for a child turn's protected returned
-    /// interaction. This is deliberately independent of the bounded
-    /// observability broadcast used by [`Self::spawn_monitor`].
-    pub(super) fn spawn_returned_input_collector(
+    /// Publish the task's steering target before announcing its start, then
+    /// collect the outcome through the lossless turn handle rather than the
+    /// bounded observability broadcast used by [`Self::spawn_monitor`].
+    pub(super) fn track_child_turn(
         &self,
         child: ChildId,
         handle: SessionHandle,
         turn: TurnHandle,
+        phase: ChildPhase,
     ) {
         let coordinator = self.inner.clone();
+        if let Some(ChildBinding::Live { turn: target, .. }) = coordinator
+            .children
+            .lock()
+            .expect("delegation children poisoned")
+            .get_mut(&child)
+            .map(|entry| &mut entry.binding)
+        {
+            *target = Some(Arc::new(turn.id().clone()));
+        }
+        coordinator.parent.inner().emitter.emit(
+            None,
+            RuntimeEvent::ChildProgress {
+                child: child.clone(),
+                phase,
+            },
+        );
         tokio::spawn(async move {
             let turn_id = turn.id().clone();
             let (finish, returned) = turn.outcome().await;

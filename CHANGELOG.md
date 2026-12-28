@@ -7,6 +7,13 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+### Added
+
+- `DelegationCoordinator::steer` sends input to a running child's current
+  provider-backed turn under `delegation.steer` authorization. It returns a
+  `SteerReceipt` without starting another task, or a `ChildSteerRejection`
+  with the reason and original input.
+
 ## [0.16.1] - 2026-12-09
 
 ### Added
