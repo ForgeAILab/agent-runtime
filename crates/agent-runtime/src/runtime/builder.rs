@@ -1132,6 +1132,7 @@ impl RuntimeBuilder {
             self.revisions,
         )
         .with_nonempty_assistant_content(provider.requires_nonempty_assistant_content())
+        .with_prior_reasoning(provider.replays_prior_reasoning())
         .with_hosted_tools(&config.hosted_tools);
         if let Some(policy) = self.working_set {
             planner = planner.with_input_cap(policy.hard_tokens);

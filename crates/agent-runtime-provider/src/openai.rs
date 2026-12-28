@@ -56,6 +56,9 @@ pub struct OpenAiConfig {
     pub api_key: Option<Secret>,
     /// Additional headers to send with every request.
     pub extra_headers: Vec<(String, String)>,
+    /// Whether to return the endpoint's `reasoning_content` from earlier
+    /// turns. On by default.
+    pub prior_reasoning: bool,
 }
 
 impl fmt::Debug for OpenAiConfig {
@@ -74,6 +77,7 @@ impl fmt::Debug for OpenAiConfig {
             .field("capabilities", &self.capabilities)
             .field("api_key_configured", &self.api_key.is_some())
             .field("extra_header_names", &header_names)
+            .field("prior_reasoning", &self.prior_reasoning)
             .finish()
     }
 }
@@ -93,7 +97,15 @@ impl OpenAiConfig {
             },
             api_key: None,
             extra_headers: Vec::new(),
+            prior_reasoning: true,
         }
+    }
+
+    /// Stops returning `reasoning_content` from earlier turns, for an endpoint
+    /// that rejects it. The active turn's is still returned.
+    pub fn without_prior_reasoning(mut self) -> Self {
+        self.prior_reasoning = false;
+        self
     }
 
     /// Sets the static API key for authentication.
@@ -1347,6 +1359,10 @@ fn chunk_to_events(
 
 #[async_trait]
 impl<T: HttpTransport> Provider for OpenAiProvider<T> {
+    fn replays_prior_reasoning(&self) -> bool {
+        self.config.prior_reasoning
+    }
+
     fn pre_output_replay_safe(&self, request: &ProviderRequest) -> bool {
         request.hosted_tools.iter().all(|tool| {
             matches!(

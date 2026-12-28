@@ -2113,6 +2113,15 @@ pub trait Provider: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether requests return this endpoint's own unsigned reasoning from
+    /// earlier turns, complete and unmodified. Omitting it rewrites history
+    /// the endpoint has cached and loses the model's train of thought. An
+    /// adapter whose wire carries only signed or encrypted reasoning leaves
+    /// this off, because it cannot send an unsigned thought.
+    fn replays_prior_reasoning(&self) -> bool {
+        false
+    }
+
     /// Begins a streaming attempt. Implementations must observe
     /// `ctx.cancel` and stop promptly when cancelled.
     async fn stream(

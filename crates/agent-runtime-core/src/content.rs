@@ -39,6 +39,19 @@ pub enum Role {
     Tool,
 }
 
+/// Which unsigned reasoning a request may replay from a message's turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsignedReasoning {
+    /// All of it: the message belongs to the active turn, where a thinking
+    /// endpoint expects it back on a tool-call continuation.
+    Active,
+    /// Only parts whose recorded producer is the target. For earlier turns on
+    /// an endpoint that takes its own reasoning back.
+    Recorded,
+    /// None of it: an earlier turn on a wire that cannot carry it.
+    Omit,
+}
+
 /// The provider and model that produced a reasoning part, as recorded in a run manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningProducer {
@@ -57,28 +70,31 @@ impl ReasoningProducer {
     /// - its recorded producer is another provider or model, wherever it sits
     ///   in history, because reasoning and its signature are private to the
     ///   endpoint that produced them; or
-    /// - it is unsigned and belongs to an earlier turn, because an unsigned
-    ///   thought is only replayable inside the turn that produced it, where a
-    ///   thinking endpoint expects it back on a tool-call continuation.
+    /// - it is unsigned and `unsigned` does not admit it for this message.
     ///
     /// A part with no recorded producer predates provenance. Its origin is
     /// unknown, so it is never treated as foreign: signed it is sent as it
-    /// always was, unsigned it follows the earlier-turn rule like any other.
-    fn replays(&self, recorded: Option<&Self>, signed: bool, earlier_turn: bool) -> bool {
+    /// always was, unsigned it is sent only inside the active turn.
+    fn replays(&self, recorded: Option<&Self>, signed: bool, unsigned: UnsignedReasoning) -> bool {
         let foreign = recorded.is_some_and(|recorded| recorded != self);
-        let stale = !signed && earlier_turn;
-        !foreign && !stale
+        let admitted = signed
+            || match unsigned {
+                UnsignedReasoning::Active => true,
+                UnsignedReasoning::Recorded => recorded.is_some(),
+                UnsignedReasoning::Omit => false,
+            };
+        !foreign && admitted
     }
 
-    fn retain_reasoning(&self, content: &mut Vec<ContentPart>, earlier_turn: bool) {
+    fn retain_reasoning(&self, content: &mut Vec<ContentPart>, unsigned: UnsignedReasoning) {
         content.retain_mut(|part| match part {
             ContentPart::Reasoning {
                 signature,
                 producer,
                 ..
-            } => self.replays(producer.as_ref(), signature.is_some(), earlier_turn),
+            } => self.replays(producer.as_ref(), signature.is_some(), unsigned),
             ContentPart::ToolResult(result) => {
-                self.retain_reasoning(&mut result.content, earlier_turn);
+                self.retain_reasoning(&mut result.content, unsigned);
                 true
             }
             _ => true,
@@ -178,7 +194,8 @@ pub struct Message {
 impl Message {
     /// Projects this message for a request to `target`, omitting the
     /// reasoning that cannot be validly replayed to it. Stored history is not
-    /// changed. `earlier_turn` says the message precedes the active turn.
+    /// changed. `unsigned` says which unsigned reasoning the message's turn and
+    /// the target's wire admit.
     ///
     /// An assistant message emptied by the projection is returned empty, or
     /// as `None` when the target's wire requires assistant content. A message
@@ -186,11 +203,11 @@ impl Message {
     pub fn for_reasoning_replay(
         &self,
         target: &ReasoningProducer,
-        earlier_turn: bool,
+        unsigned: UnsignedReasoning,
         requires_nonempty_assistant_content: bool,
     ) -> Option<Self> {
         let mut message = self.clone();
-        target.retain_reasoning(&mut message.content, earlier_turn);
+        target.retain_reasoning(&mut message.content, unsigned);
         if requires_nonempty_assistant_content
             && message.role == Role::Assistant
             && message.content.is_empty()
@@ -522,7 +539,7 @@ mod tests {
             let canonical = message.clone();
             assert_eq!(
                 message
-                    .for_reasoning_replay(&current, false, false)
+                    .for_reasoning_replay(&current, UnsignedReasoning::Active, false)
                     .unwrap()
                     .content,
                 vec![legacy.clone(), own.clone(), visible.clone(), call.clone()]
@@ -547,13 +564,16 @@ mod tests {
             }),
         }]);
         assert_eq!(
-            foreign.for_reasoning_replay(&current, false, false),
+            foreign.for_reasoning_replay(&current, UnsignedReasoning::Active, false),
             Some(Message::assistant(vec![]))
         );
-        assert_eq!(foreign.for_reasoning_replay(&current, false, true), None);
+        assert_eq!(
+            foreign.for_reasoning_replay(&current, UnsignedReasoning::Active, true),
+            None
+        );
         let empty = Message::assistant(vec![]);
         assert_eq!(
-            empty.for_reasoning_replay(&current, false, true),
+            empty.for_reasoning_replay(&current, UnsignedReasoning::Active, true),
             Some(empty.clone())
         );
     }
@@ -591,7 +611,7 @@ mod tests {
         let canonical = Message::tool_result(block.clone());
         block.content.remove(0);
         assert_eq!(
-            canonical.for_reasoning_replay(&current, false, true),
+            canonical.for_reasoning_replay(&current, UnsignedReasoning::Active, true),
             Some(Message::tool_result(block))
         );
         assert_eq!(canonical.content.len(), 1);
@@ -628,30 +648,39 @@ mod tests {
         ]);
         // The active turn keeps every replayable thought, signed or not.
         assert_eq!(
-            message.for_reasoning_replay(&current, false, false),
+            message.for_reasoning_replay(&current, UnsignedReasoning::Active, false),
             Some(message.clone())
         );
         // An earlier turn keeps only what a signature vouches for.
         assert_eq!(
             message
-                .for_reasoning_replay(&current, true, false)
+                .for_reasoning_replay(&current, UnsignedReasoning::Omit, false)
                 .unwrap()
                 .content,
-            vec![signed_legacy, signed_own, visible]
+            vec![signed_legacy.clone(), signed_own.clone(), visible.clone()]
+        );
+        // An endpoint that takes its own thoughts back gets those it is
+        // known to have produced, and not one of unknown origin.
+        assert_eq!(
+            message
+                .for_reasoning_replay(&current, UnsignedReasoning::Recorded, false)
+                .unwrap()
+                .content,
+            vec![unsigned_own.clone(), signed_legacy, signed_own, visible]
         );
         // An unsigned-only assistant message empties, and is omitted only for
         // a wire that requires assistant content.
         let only_unsigned = Message::assistant(vec![unsigned_legacy, unsigned_own]);
         assert_eq!(
-            only_unsigned.for_reasoning_replay(&current, true, false),
+            only_unsigned.for_reasoning_replay(&current, UnsignedReasoning::Omit, false),
             Some(Message::assistant(vec![]))
         );
         assert_eq!(
-            only_unsigned.for_reasoning_replay(&current, true, true),
+            only_unsigned.for_reasoning_replay(&current, UnsignedReasoning::Omit, true),
             None
         );
         assert_eq!(
-            only_unsigned.for_reasoning_replay(&current, false, true),
+            only_unsigned.for_reasoning_replay(&current, UnsignedReasoning::Active, true),
             Some(only_unsigned.clone())
         );
     }
@@ -672,10 +701,14 @@ mod tests {
             }),
         };
         let message = Message::assistant(vec![foreign, ContentPart::text("answer")]);
-        for earlier_turn in [false, true] {
+        for unsigned in [
+            UnsignedReasoning::Active,
+            UnsignedReasoning::Recorded,
+            UnsignedReasoning::Omit,
+        ] {
             assert_eq!(
                 message
-                    .for_reasoning_replay(&current, earlier_turn, false)
+                    .for_reasoning_replay(&current, unsigned, false)
                     .unwrap()
                     .content,
                 vec![ContentPart::text("answer")]
@@ -706,7 +739,7 @@ mod tests {
 
         assert_eq!(
             message
-                .for_reasoning_replay(&other, false, false)
+                .for_reasoning_replay(&other, UnsignedReasoning::Active, false)
                 .unwrap()
                 .content,
             vec![ContentPart::text("answer")]

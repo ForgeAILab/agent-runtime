@@ -47,7 +47,7 @@ pub(crate) fn request(
         .filter_map(|message| {
             message.for_reasoning_replay(
                 current,
-                false,
+                agent_runtime_core::content::UnsignedReasoning::Active,
                 provider.requires_nonempty_assistant_content(),
             )
         })

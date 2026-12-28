@@ -12,6 +12,19 @@ contain breaking changes and are coordinated with consumer proposals.
 - Offline bundle inspection and reviewed skill imports in the optional
   `agent-runtime-plugins` library and `agent-plugins` command. See the
   [compatibility guide](docs/plugin-bundles.md).
+- `Provider::replays_prior_reasoning` and
+  `OpenAiConfig::without_prior_reasoning`.
+
+### Changed
+
+- The OpenAI-compatible adapter returns a model's `reasoning_content` from
+  earlier turns, not only from the active one. Dropping it rewrote history at
+  every new turn, which lost the provider's cache and the model's reasoning.
+  Reasoning from another provider or model, or of unknown origin, is still
+  omitted.
+- **Breaking:** `Message::for_reasoning_replay` takes an `UnsignedReasoning`
+  instead of `earlier_turn: bool`, and `OpenAiConfig` has a `prior_reasoning`
+  field.
 
 ## [0.16.2] - 2026-12-28
 

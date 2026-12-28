@@ -37,7 +37,9 @@ use agent_runtime_context::planner::{Compactor, ContextPlanner};
 use agent_runtime_context::sizing::{EstimationConfidence, RequestSizer};
 use agent_runtime_core::catalog::ComponentRef;
 use agent_runtime_core::catalog::ResolvedModelProfile;
-use agent_runtime_core::content::{ContentPart, Message, ReasoningProducer, Role};
+use agent_runtime_core::content::{
+    ContentPart, Message, ReasoningProducer, Role, UnsignedReasoning,
+};
 use agent_runtime_core::ids::ToolCallId;
 use agent_runtime_core::manifest::{
     ActivatedCapability, CapabilityResolution, ContextSegmentRecord, LosslessSummaryClassification,
@@ -389,6 +391,7 @@ pub struct RunPlanner {
     profile: ResolvedModelProfile,
     provider_name: String,
     requires_nonempty_assistant_content: bool,
+    replays_prior_reasoning: bool,
     sizer: std::sync::Arc<dyn RequestSizer>,
     policy: ContextPolicy,
     compactor: Option<StructuralCompactor>,
@@ -439,6 +442,7 @@ impl RunPlanner {
             profile,
             provider_name: provider_name.into(),
             requires_nonempty_assistant_content: false,
+            replays_prior_reasoning: false,
             sizer,
             policy,
             compactor,
@@ -496,6 +500,11 @@ impl RunPlanner {
         }
     }
 
+    pub(crate) fn with_prior_reasoning(mut self, required: bool) -> Self {
+        self.replays_prior_reasoning = required;
+        self
+    }
+
     pub(crate) fn with_nonempty_assistant_content(mut self, required: bool) -> Self {
         self.requires_nonempty_assistant_content = required;
         self
@@ -536,7 +545,8 @@ impl RunPlanner {
             self.cache_capability.clone(),
             self.revisions.clone(),
         )
-        .with_nonempty_assistant_content(self.requires_nonempty_assistant_content);
+        .with_nonempty_assistant_content(self.requires_nonempty_assistant_content)
+        .with_prior_reasoning(self.replays_prior_reasoning);
         planner.hosted_tools = self.hosted_tools.clone();
         if let Some(endpoint) = &self.cache_endpoint_identity {
             planner = planner.with_cache_endpoint_identity(endpoint.clone());
@@ -1221,10 +1231,16 @@ impl RunPlanner {
             // in this view, all of it is. Canonical history is not touched,
             // and an omitted message keeps its index so fragment ids and
             // compaction provenance still address history by position.
-            let earlier_turn = active_turn_start.is_none_or(|start| index < start);
+            let unsigned = if active_turn_start.is_some_and(|start| index >= start) {
+                UnsignedReasoning::Active
+            } else if self.replays_prior_reasoning {
+                UnsignedReasoning::Recorded
+            } else {
+                UnsignedReasoning::Omit
+            };
             let Some(message) = message.for_reasoning_replay(
                 &producer,
-                earlier_turn,
+                unsigned,
                 self.requires_nonempty_assistant_content,
             ) else {
                 continue;
@@ -2428,6 +2444,53 @@ mod tests {
         let mut all_earlier = expected.clone();
         all_earlier[3].content.remove(0);
         assert_eq!(internal.plan.messages(), all_earlier);
+    }
+
+    #[test]
+    fn a_new_turn_only_appends_when_the_endpoint_replays_prior_reasoning() {
+        let planner = planner(8_000).with_prior_reasoning(true);
+        let thought = |text: &str, producer: Option<ReasoningProducer>| ContentPart::Reasoning {
+            text: text.into(),
+            redacted: false,
+            signature: None,
+            producer,
+        };
+        let own = Some(planner.reasoning_producer());
+        let mut history = vec![
+            Message::user("first"),
+            Message::assistant(vec![
+                thought(" exact\nthought ", own.clone()),
+                ContentPart::text("answer"),
+            ]),
+            Message::assistant(vec![
+                thought("last thought", own),
+                ContentPart::text("done"),
+            ]),
+        ];
+        let plan = |history: &[Message], active| {
+            planner
+                .plan_activated_turn_from(None, history, &[], &[], active, planner.revisions(), &[])
+                .unwrap()
+                .plan
+                .messages()
+                .to_vec()
+        };
+        let sent = plan(&history, 0);
+        assert_eq!(sent, history);
+        history.push(Message::user("second"));
+        let next = plan(&history, 3);
+        assert_eq!(
+            next[..sent.len()],
+            sent,
+            "a new turn must not rewrite history"
+        );
+
+        // Reasoning of unknown origin still stays inside its own turn.
+        history[1].content[0] = thought("legacy thought", None);
+        assert_eq!(
+            plan(&history, 3)[1],
+            Message::assistant(vec![ContentPart::text("answer")])
+        );
     }
 
     #[test]
