@@ -110,6 +110,7 @@ fn parts_match(left: &[ContentPart], right: &[ContentPart]) -> bool {
                 parts_match(&left.content, &right.content)
             }
             (ContentPart::Text { text: _ }, ContentPart::Text { text: _ })
+            | (ContentPart::Audio { .. }, ContentPart::Audio { .. })
             | (
                 ContentPart::Reasoning {
                     text: _,
@@ -132,6 +133,7 @@ fn parts_match(left: &[ContentPart], right: &[ContentPart]) -> bool {
                 ContentPart::Text { .. }
                 | ContentPart::Reasoning { .. }
                 | ContentPart::Image { .. }
+                | ContentPart::Audio { .. }
                 | ContentPart::ToolCall(_)
                 | ContentPart::ToolResult(_),
                 _,

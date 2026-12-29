@@ -469,7 +469,7 @@ impl ClaudeDecoder {
 fn input_text(parts: &[ContentPart]) -> String {
     parts
         .iter()
-        .filter_map(ContentPart::as_text)
+        .filter_map(ContentPart::text_or_audio)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -587,6 +587,19 @@ fn parse_version(text: &str) -> Option<Version> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audio_only_prompt_includes_the_alternative_not_the_url() {
+        let input = agent_runtime_core::content::UserInput {
+            parts: vec![ContentPart::Audio {
+                url: "https://example.org/private".into(),
+                duration_seconds: 5,
+                transcript: Some("sound".into()),
+            }],
+        };
+        let prompt = input_text(&input.parts);
+        assert!(prompt.contains("5s") && prompt.contains("sound") && !prompt.contains("private"));
+    }
+
     use super::*;
     use agent_runtime_core::cancel::Cancellation;
     use agent_runtime_core::content::UserInput;

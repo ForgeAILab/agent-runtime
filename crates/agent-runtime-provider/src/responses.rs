@@ -738,7 +738,9 @@ fn translate_history(messages: &[Message]) -> Result<Vec<Value>, ProviderError> 
                                 "arguments": arguments,
                             }));
                         }
-                        ContentPart::Image { .. } | ContentPart::ToolResult(_) => {
+                        ContentPart::Image { .. }
+                        | ContentPart::Audio { .. }
+                        | ContentPart::ToolResult(_) => {
                             return Err(bad_request(
                                 "unsupported Responses assistant content in canonical history",
                             ));
@@ -801,6 +803,9 @@ fn input_content(parts: &[ContentPart], label: &'static str) -> Result<Value, Pr
                     content.push(json!({"type": "input_text", "text": text}));
                 }
             }
+            ContentPart::Audio { url, .. } => {
+                content.push(json!({"type": "input_audio", "audio_url": url}));
+            }
             ContentPart::Image { url, detail } => {
                 validate_image(url, detail.as_deref())?;
                 let mut image = json!({
@@ -819,6 +824,14 @@ fn input_content(parts: &[ContentPart], label: &'static str) -> Result<Value, Pr
 }
 
 fn function_result_output(parts: &[ContentPart]) -> Result<Value, ProviderError> {
+    // Audio-bearing results use the same ordered input list as user messages.
+    // Keep the legacy string and grouped image shapes for existing histories.
+    if parts
+        .iter()
+        .any(|part| matches!(part, ContentPart::Audio { .. }))
+    {
+        return input_content(parts, "Responses function result");
+    }
     let mut has_image = false;
     let mut content = Vec::new();
     let mut text = Vec::new();
@@ -2065,6 +2078,14 @@ async fn take_terminal(
 
 #[async_trait]
 impl<T: HttpTransport> Provider for ResponsesProvider<T> {
+    fn credential_binding(
+        &self,
+    ) -> Option<agent_runtime_core::provider_credential::CredentialBinding<'_>> {
+        self.credential_source
+            .as_ref()
+            .map(|source| source.binding(&self.credential_target))
+    }
+
     fn pre_output_replay_safe(&self, request: &ProviderRequest) -> bool {
         request.hosted_tools.iter().all(|tool| {
             matches!(
@@ -2089,9 +2110,10 @@ impl<T: HttpTransport> Provider for ResponsesProvider<T> {
 
     async fn stream(
         &self,
-        request: ProviderRequest,
+        mut request: ProviderRequest,
         ctx: ProviderCallContext,
     ) -> Result<ProviderStream, ProviderError> {
+        super::audio::project(&mut request, true);
         super::tool_names::validate(&request)?;
         let tool_names = super::tool_names::ToolNames::new(&request);
         // Validation and serialization are deliberately before credential

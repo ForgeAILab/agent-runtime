@@ -29,6 +29,7 @@ impl TurnMachine {
             driver: driver.clone(),
             fallback_index: 0,
             fallback_failures: Vec::new(),
+            rejected_routes: Default::default(),
             model_route_error: None,
             state,
             execution,
@@ -70,6 +71,7 @@ impl TurnMachine {
             driver: driver.clone(),
             fallback_index: 0,
             fallback_failures: Vec::new(),
+            rejected_routes: Default::default(),
             model_route_error: None,
             state,
             execution,
@@ -126,6 +128,7 @@ impl TurnMachine {
                             "model": profile.model,
                             "profile": profile.fingerprint(),
                             "failures": self.fallback_failures,
+                            "rejected_routes": self.rejected_routes,
                         }),
                     )
                     .redaction_safe(),
@@ -1620,7 +1623,7 @@ impl TurnMachine {
                     &turn_cancel,
                     &turn,
                     turn_deadline,
-                    self.fallback_index < driver.fallback_routes.len(),
+                    self.next_route().is_some(),
                     &state,
                 )
                 .await;
@@ -1635,10 +1638,12 @@ impl TurnMachine {
                         continue;
                     }
                     let mut error = error;
-                    error.message = format!(
-                        "model fallback exhausted: {}",
-                        self.fallback_failures.join("; ")
-                    );
+                    if error.kind != ProviderErrorKind::Auth {
+                        error.message = format!(
+                            "model fallback exhausted: {}",
+                            self.fallback_failures.join("; ")
+                        );
+                    }
                     let kind = error.kind;
                     emitter.emit(
                         turn.clone(),

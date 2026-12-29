@@ -886,6 +886,9 @@ pub fn render_summary_source(messages: &[Message], part_chars: Option<usize>) ->
                     ));
                     render(&result.content, cap, out);
                 }
+                ContentPart::Audio { .. } => {
+                    out.push_str(&excerpt(&part.text_or_audio().unwrap(), cap))
+                }
                 ContentPart::Image { .. } => out.push_str("[image]"),
             }
             out.push('\n');
@@ -926,9 +929,9 @@ fn render_fallback_source(messages: &[Message], part_chars: usize) -> String {
     fn render(parts: &[ContentPart], role: &str, cap: usize, out: &mut String) {
         for part in parts {
             match part {
-                ContentPart::Text { text } => {
+                ContentPart::Text { .. } | ContentPart::Audio { .. } => {
                     out.push_str(role);
-                    out.push_str(&excerpt(text, cap));
+                    out.push_str(&excerpt(&part.text_or_audio().unwrap(), cap));
                 }
                 ContentPart::Reasoning { .. } => continue,
                 ContentPart::ToolCall(call) => {
@@ -1309,6 +1312,29 @@ mod tests {
         assert!(outcome.token_count < source_tokens);
         assert!(outcome.text.contains("elision"));
         assert!(outcome.text.starts_with(FALLBACK_LABEL));
+    }
+
+    #[test]
+    fn audio_summaries_render_transcript_not_payload() {
+        let messages = [Message::tool_result(
+            agent_runtime_core::content::ToolResultBlock {
+                call_id: "call".into(),
+                name: "sound".into(),
+                is_error: false,
+                content: vec![ContentPart::Audio {
+                    url: "https://example.org/private".into(),
+                    duration_seconds: 5,
+                    transcript: Some("spoken words".into()),
+                }],
+            },
+        )];
+        for source in [
+            render_summary_source(&messages, None),
+            render_fallback_source(&messages, 200),
+        ] {
+            assert!(source.contains("5s") && source.contains("spoken words"));
+            assert!(!source.contains("private"));
+        }
     }
 
     fn tool_turn() -> Vec<LcmEntry> {

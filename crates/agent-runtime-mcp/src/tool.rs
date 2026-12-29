@@ -34,9 +34,9 @@ use crate::client::McpConnection;
 use crate::descriptor::RemoteToolBinding;
 use crate::error::McpError;
 
-/// Host-chosen bounds and presentation for images returned by a remote tool.
+/// Shared image/audio bounds and image detail for a remote tool.
 ///
-/// Defaults to 5 MiB decoded bytes per image, eight images per result, and no
+/// Defaults to 5 MiB decoded bytes per item, eight media items per result, and no
 /// detail hint. These are host policy, not settings supplied by the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpImageOptions {
@@ -56,13 +56,13 @@ impl Default for McpImageOptions {
 }
 
 impl McpImageOptions {
-    /// Bounds decoded bytes per image; zero omits every nonempty image.
+    /// Bounds decoded bytes per image or clip.
     pub fn with_max_image_bytes(mut self, max_image_bytes: usize) -> Self {
         self.max_image_bytes = max_image_bytes;
         self
     }
 
-    /// Bounds images kept per result; zero omits every image.
+    /// Bounds images and clips kept per result, counted together.
     pub fn with_max_images(mut self, max_images: usize) -> Self {
         self.max_images = max_images;
         self
@@ -216,9 +216,9 @@ impl McpTool {
     }
 }
 
-/// Renders bounded text runs around images, keeping their original order.
+/// Renders bounded text runs around media, keeping their original order.
 ///
-/// Text stops at the first overflowing block, as before. Images after that
+/// Text stops at the first overflowing block, as before. Media after that
 /// block still get their own bounds check and never spend the text budget.
 fn render_blocks(
     blocks: &[ContentBlock],
@@ -227,7 +227,7 @@ fn render_blocks(
 ) -> (String, Vec<ContentPart>) {
     let mut rendered = String::new();
     let mut parts = Vec::new();
-    let mut image_count = 0;
+    let mut media_count = 0;
     let mut last_text_run = None;
 
     for block in blocks {
@@ -241,7 +241,7 @@ fn render_blocks(
                     Some("unsupported image type")
                 } else if bytes > options.max_image_bytes {
                     Some("exceeds per-image limit")
-                } else if image_count >= options.max_images {
+                } else if media_count >= options.max_images {
                     Some("exceeds per-result image count")
                 } else {
                     None
@@ -256,17 +256,37 @@ fn render_blocks(
                         url: format!("data:{};base64,{}", image.mime_type, image.data),
                         detail: options.default_detail.clone(),
                     });
-                    image_count += 1;
+                    media_count += 1;
                     continue;
                 }
             }
+            ContentBlock::Audio(audio) => {
+                let bytes = decoded_base64_len(&audio.data);
+                let mime = audio.mime_type.as_str();
+                let reason = if !mime.strip_prefix("audio/").is_some_and(|subtype| {
+                    !subtype.is_empty()
+                        && subtype
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-.+".contains(&b))
+                }) {
+                    "unsupported audio type"
+                } else if bytes > options.max_image_bytes {
+                    "exceeds per-audio limit"
+                } else if media_count >= options.max_images {
+                    "exceeds per-result media count"
+                } else {
+                    parts.push(ContentPart::Audio {
+                        url: format!("data:{mime};base64,{}", audio.data),
+                        duration_seconds: audio_seconds(mime, &audio.data, bytes),
+                        transcript: None,
+                    });
+                    media_count += 1;
+                    continue;
+                };
+                format!("[audio omitted: {mime}, {bytes} bytes, {reason}]")
+            }
             _ if rendered.len() > limit => continue,
             ContentBlock::Text(text) => text.text.clone(),
-            ContentBlock::Audio(audio) => format!(
-                "[audio omitted: {}, {} base64 bytes]",
-                audio.mime_type,
-                audio.data.len()
-            ),
             ContentBlock::Resource(_) => "[embedded resource omitted]".to_owned(),
             ContentBlock::ResourceLink(link) => format!("[resource link: {}]", link.uri),
             // `ContentBlock` is `#[non_exhaustive]`: name a future block
@@ -303,6 +323,41 @@ fn render_blocks(
         parts.push(ContentPart::text(""));
     }
     (rendered, parts)
+}
+
+/// MCP carries no duration. Read the byte rate and data length of a standard
+/// PCM WAV header. Otherwise estimate 16 kHz mono PCM16 or 128 kbps compressed.
+fn audio_seconds(mime: &str, data: &str, bytes: usize) -> u32 {
+    let wav = matches!(mime, "audio/wav" | "audio/x-wav" | "audio/wave");
+    if wav && bytes >= 44 {
+        // Only decode the fixed header, not a second copy of the entire clip.
+        let mut header = [0u8; 44];
+        for (i, byte) in data.bytes().take(59).enumerate() {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => break,
+            };
+            let offset = i * 6;
+            header[offset / 8] |= (value << 2) >> (offset % 8);
+            if offset % 8 > 2 && offset / 8 + 1 < header.len() {
+                header[offset / 8 + 1] |= value << (10 - offset % 8);
+            }
+        }
+        if &header[..4] == b"RIFF" && &header[8..16] == b"WAVEfmt " && &header[36..40] == b"data" {
+            let rate = u32::from_le_bytes(header[28..32].try_into().unwrap());
+            let size = u32::from_le_bytes(header[40..44].try_into().unwrap());
+            if rate != 0 && size != 0 && size as usize <= bytes - 44 {
+                return size.div_ceil(rate);
+            }
+        }
+    }
+    u32::try_from(bytes.div_ceil(if wav { 32_000 } else { 16_000 }))
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 /// Counts decoded bytes without allocating a second copy of the payload.
@@ -490,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn image_count_is_bounded_per_result() {
+    fn media_count_is_bounded_per_result() {
         let options = McpImageOptions::default();
         let blocks = vec![image_block("AA==", "image/png"); 9];
         // Re-rendering starts a new result's count.
@@ -511,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_images_do_not_spend_the_image_count() {
+    fn omitted_images_do_not_spend_the_media_count() {
         let (_, parts) = render_blocks(
             &[
                 image_block("AA==", "image/svg+xml"),
@@ -631,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn non_image_blocks_keep_their_text_rendering() {
+    fn audio_blocks_are_inline_beside_text_resources() {
         let blocks = serde_json::from_value::<Vec<ContentBlock>>(json!([
             { "type": "audio", "mimeType": "audio/wav", "data": "AA==" },
             { "type": "resource", "resource": { "uri": "file:///a", "text": "a" } },
@@ -642,12 +697,43 @@ mod tests {
         assert_eq!(
             rendered,
             concat!(
-                "[audio omitted: audio/wav, 4 base64 bytes]\n",
                 "[embedded resource omitted]\n",
                 "[resource link: file:///b]"
             )
         );
-        assert_eq!(parts, vec![ContentPart::text(rendered)]);
+        assert_eq!(
+            parts,
+            vec![
+                ContentPart::Audio {
+                    url: "data:audio/wav;base64,AA==".into(),
+                    duration_seconds: 1,
+                    transcript: None
+                },
+                ContentPart::text(rendered)
+            ]
+        );
+    }
+
+    #[test]
+    fn audio_shares_media_limits_not_the_text_budget() {
+        let blocks = serde_json::from_value::<Vec<ContentBlock>>(json!([
+            { "type": "text", "text": "before" },
+            { "type": "audio", "mimeType": "audio/mp3", "data": "AAAA" },
+            { "type": "audio", "mimeType": "audio/wav", "data": "AA==" },
+            { "type": "image", "mimeType": "image/png", "data": "AA==" }
+        ]))
+        .unwrap();
+        let options = McpImageOptions::default()
+            .with_max_images(1)
+            .with_max_image_bytes(1);
+        let (text, parts) = render_blocks(&blocks, 1024, &options);
+        assert!(text.contains("3 bytes, exceeds") && text.contains("exceeds per-result"));
+        assert!(!text.contains("AAAA"));
+        assert!(matches!(parts[1], ContentPart::Audio { .. }));
+        let (_, bounded) = render_blocks(&blocks, 2, &options);
+        assert_eq!(bounded[1], parts[1]);
+        let wav = "UklGRiZ9AABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQJ9AAAA";
+        assert_eq!(audio_seconds("audio/wav", wav, 32_046), 3);
     }
 
     #[tokio::test]

@@ -7,7 +7,25 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+### Added
+
+- Responses accepts user and tool audio on models with `Modality::Audio`.
+  Planning estimates 10 tokens per second and keeps the newest clips in a
+  stepped window capped at 8 MiB estimated decoded audio. Other adapters and
+  older clips use a duration and optional transcript instead of the URL.
+  MCP audio shares the image byte and count limits. When MCP supplies no
+  duration, the client uses the WAV header or estimates from decoded size.
+
 ### Changed
+
+- **Breaking:** `ContentPart::Audio { url, duration_seconds, transcript }`
+  requires an arm in exhaustive matches. Old journals remain readable.
+
+- **Breaking:** Event schema 19 adds `ModelFallbackReason::CredentialRejected`
+  (`credential_rejected`). After the existing renewal opportunity, a safe
+  request can move to the next configured model, skipping the rejected
+  provider/credential pair for this turn. Providers with multiple credentials
+  under one name can distinguish them with `Provider::credential_binding`.
 
 - The planner leaves fitting requests intact, including tool results. On
   overflow, structural compaction reclaims reasoning, optional context and

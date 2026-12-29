@@ -1064,7 +1064,20 @@ fn iterative_message_lengths_preserve_nested_results_and_opaque_numbers() {
             is_error: depth % 2 == 0,
         });
     }
-    let message = Message::assistant(vec![part]);
+    let message = Message::assistant(vec![
+        part,
+        ContentPart::Audio {
+            url: "data:audio/wav;base64,AA==".into(),
+            duration_seconds: 2,
+            transcript: Some("sound".into()),
+        },
+    ]);
+    let decoded: Message =
+        serde_json::from_slice(&canonical_journal_json(&message).unwrap()).unwrap();
+    assert!(crate::journal::writer::messages_match(
+        std::slice::from_ref(&message),
+        &[decoded]
+    ));
     assert_eq!(
         message.semantic_len().unwrap(),
         canonical_journal_json(&message).unwrap().len()

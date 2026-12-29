@@ -127,7 +127,7 @@ impl BridgeToolResult {
         let text = block
             .content
             .iter()
-            .filter_map(ContentPart::as_text)
+            .filter_map(ContentPart::text_or_audio)
             .collect::<Vec<_>>()
             .join("\n");
         let text = if text.is_empty() {
@@ -593,6 +593,21 @@ async fn write_response_with_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_only_result_does_not_fall_through_to_raw_json() {
+        let result = BridgeToolResult::from_block(&ToolResultBlock {
+            call_id: "call".into(),
+            name: "sound".into(),
+            is_error: false,
+            content: vec![ContentPart::Audio {
+                url: "https://example.org/private".into(),
+                duration_seconds: 3,
+                transcript: Some("heard".into()),
+            }],
+        });
+        assert!(result.text.contains("heard") && !result.text.contains("private"));
+    }
 
     #[test]
     fn structured_result_is_rendered_as_json_text() {

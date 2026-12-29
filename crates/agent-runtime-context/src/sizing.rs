@@ -225,6 +225,9 @@ impl CharRatioSizer {
                     .map_or(0, |signature| self.signature_ratio(signature)),
             ),
             ContentPart::Image { .. } => self.image_tokens,
+            ContentPart::Audio {
+                duration_seconds, ..
+            } => agent_runtime_core::content::audio::tokens(*duration_seconds),
             ContentPart::ToolCall(call) => self
                 .tool_call_framing_tokens
                 .saturating_add(self.ratio(&call.name))

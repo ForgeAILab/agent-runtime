@@ -5,6 +5,8 @@
 //! stuffed inside a text block, tool calls and tool results are first-class
 //! [`ContentPart`] variants so the loop never has to parse its own history.
 
+pub mod audio;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -103,7 +105,7 @@ impl ReasoningProducer {
 }
 
 /// A single piece of message content.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
     /// Plain text.
@@ -136,13 +138,67 @@ pub enum ContentPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// Audio supplied by a user or tool.
+    Audio {
+        /// A data URL or remote URL.
+        url: String,
+        /// Length in seconds, rounded up.
+        duration_seconds: u32,
+        /// Optional text alternative for models without audio input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<String>,
+    },
     /// A tool call requested by the model.
     ToolCall(ToolCall),
     /// The canonical result of a tool call, appended to history by the runtime.
     ToolResult(ToolResultBlock),
 }
 
+impl std::fmt::Debug for ContentPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text { text } => f.debug_struct("Text").field("text", text).finish(),
+            Self::Reasoning {
+                text,
+                redacted,
+                signature,
+                producer,
+            } => f
+                .debug_struct("Reasoning")
+                .field("text", text)
+                .field("redacted", redacted)
+                .field("signature", signature)
+                .field("producer", producer)
+                .finish(),
+            Self::Image { detail, .. } => f
+                .debug_struct("Image")
+                .field("detail", detail)
+                .finish_non_exhaustive(),
+            Self::Audio {
+                duration_seconds, ..
+            } => f
+                .debug_struct("Audio")
+                .field("duration_seconds", duration_seconds)
+                .finish_non_exhaustive(),
+            Self::ToolCall(call) => f.debug_tuple("ToolCall").field(call).finish(),
+            Self::ToolResult(result) => f.debug_tuple("ToolResult").field(result).finish(),
+        }
+    }
+}
+
 impl ContentPart {
+    /// A text-only adapter's view of plain text and audio input.
+    pub fn text_or_audio(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Audio {
+                url,
+                duration_seconds,
+                transcript,
+            } => Some(audio::placeholder(url, *duration_seconds, transcript.as_deref()).into()),
+            _ => self.as_text().map(Into::into),
+        }
+    }
+
     /// Convenience constructor for a text part.
     pub fn text(text: impl Into<String>) -> Self {
         ContentPart::Text { text: text.into() }

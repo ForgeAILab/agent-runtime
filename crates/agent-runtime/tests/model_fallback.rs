@@ -590,11 +590,11 @@ async fn turn_deadline_does_not_admit_another_candidate() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn quota_and_exhausted_transient_retries_switch_but_auth_does_not() {
+async fn quota_auth_and_exhausted_transient_retries_switch() {
     for (kind, count, switches) in [
         (ProviderErrorKind::LimitExhausted, 1, true),
         (ProviderErrorKind::Server, 3, true),
-        (ProviderErrorKind::Auth, 1, false),
+        (ProviderErrorKind::Auth, 1, true),
         (ProviderErrorKind::BadRequest, 1, false),
     ] {
         let primary = TestProvider::new(Behavior::Reject(kind));
@@ -799,7 +799,7 @@ async fn new_turn_returns_to_primary() {
         Capabilities::basic_streaming(),
         vec![
             ScriptedStream::new(vec![ProviderStreamEvent::Error {
-                error: ProviderError::new(ProviderErrorKind::LimitExhausted, "quota"),
+                error: ProviderError::new(ProviderErrorKind::Auth, "credential"),
             }]),
             ScriptedStream::new(vec![
                 ProviderStreamEvent::TextDelta {
@@ -1110,4 +1110,133 @@ async fn fallback_response_checkpoint_resumes_without_replaying_provider_work() 
     .unwrap();
     assert_eq!(primary.requests.lock().unwrap().len(), 1);
     assert_eq!(backup.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn credential_rejection_skips_shared_routes_or_preserves_the_error() {
+    for distinct in [false, true] {
+        let primary = TestProvider::new(Behavior::Reject(ProviderErrorKind::Auth));
+        let backup = Arc::new(FakeProvider::text_reply("ok"));
+        let route = |name: &str, provider: Arc<dyn Provider>| {
+            RuntimeBuilder::new(ModelId::new("other"))
+                .provider(provider)
+                .model_profile(profile(name, "other", 16384))
+                .build()
+                .unwrap()
+                .model_route(None)
+        };
+        let mut routes = vec![route("first", primary.clone())];
+        if distinct {
+            routes.push(route("second", backup.clone()));
+        }
+        let runtime = RuntimeBuilder::new(ModelId::new("primary"))
+            .provider(primary.clone())
+            .model_profile(profile("first", "primary", 32768))
+            .model_fallbacks(routes, None)
+            .build()
+            .unwrap();
+        let observed = events(&runtime).await;
+        assert_eq!(primary.requests.lock().unwrap().len(), 1);
+        assert_eq!(backup.requests().len(), usize::from(distinct));
+        let switches: Vec<_> = observed
+            .iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::ModelFallback {
+                    candidate_index,
+                    reason,
+                    ..
+                } => Some((*candidate_index, json!(reason))),
+                _ => None,
+            })
+            .collect();
+        if distinct {
+            assert_eq!(switches, [(2, json!("credential_rejected"))]);
+        } else {
+            assert!(switches.is_empty());
+            assert!(observed.iter().any(
+                |e| matches!(e, RuntimeEvent::Error { error } if error.message == "test rejection")
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn credential_recovery_precedes_fallback_but_progress_fences_it() {
+    use agent_runtime::core::provider_credential::ProviderCredentialRecovery;
+    let auth = || ProviderStreamEvent::Error {
+        error: ProviderError::new(ProviderErrorKind::Auth, "rejected")
+            .with_credential_recovery(ProviderCredentialRecovery::RetryWithRenewedCredential),
+    };
+    for progress in [false, true] {
+        let first = if progress {
+            vec![ProviderStreamEvent::ResponseProgress, auth()]
+        } else {
+            vec![auth()]
+        };
+        let primary = Arc::new(FakeProvider::new(
+            "first",
+            Capabilities::basic_streaming(),
+            vec![
+                ScriptedStream::new(first),
+                ScriptedStream::new(vec![auth()]),
+            ],
+        ));
+        let (runtime, backup) = runtime(primary.clone(), None, None, RetryPolicy::immediate(4));
+        events(&runtime).await;
+        assert_eq!(primary.requests().len(), if progress { 1 } else { 2 });
+        assert_eq!(backup.requests().len(), usize::from(!progress));
+    }
+}
+
+#[tokio::test]
+async fn credential_fallback_replans_audio_without_changing_session_history() {
+    let primary = TestProvider::new(Behavior::Reject(ProviderErrorKind::Auth));
+    let mut audio = profile("first", "primary", 32768);
+    audio
+        .input_modalities
+        .push(agent_runtime::core::catalog::Modality::Audio);
+    let backup = Arc::new(FakeProvider::text_reply("heard"));
+    let route = RuntimeBuilder::new(ModelId::new("secondary"))
+        .provider(backup.clone())
+        .model_profile(profile("second", "secondary", 16384))
+        .build()
+        .unwrap()
+        .model_route(None);
+    let runtime = RuntimeBuilder::new(ModelId::new("primary"))
+        .provider(primary.clone())
+        .model_profile(audio)
+        .model_fallbacks(vec![route], None)
+        .build()
+        .unwrap();
+    let session = runtime.start_session(StartSession::new()).await.unwrap();
+    let clip = ContentPart::Audio {
+        url: "https://example.org/private".into(),
+        duration_seconds: 6,
+        transcript: Some("speech".into()),
+    };
+    session
+        .run(UserInput {
+            parts: vec![clip.clone()],
+        })
+        .await
+        .unwrap();
+    assert!(
+        primary.requests.lock().unwrap()[0]
+            .messages
+            .iter()
+            .any(|message| message.content.contains(&clip))
+    );
+    let alternative = clip.text_or_audio().unwrap();
+    assert!(
+        backup.requests()[0]
+            .messages
+            .iter()
+            .any(|message| message.joined_text() == alternative)
+    );
+    assert!(
+        session
+            .history()
+            .iter()
+            .any(|message| message.content.contains(&clip))
+    );
 }

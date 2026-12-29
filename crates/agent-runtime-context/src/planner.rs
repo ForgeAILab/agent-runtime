@@ -469,6 +469,10 @@ impl<'a> ContextPlanner<'a> {
         // Compaction may introduce new summary content. Project every
         // candidate before sizing; already-created placeholders are text and
         // therefore neither counted again nor assigned a different id.
+        crate::audio_projection::project(
+            &mut fragments,
+            self.profile.input_modalities.contains(&Modality::Audio),
+        );
         let projected = project_fragments(
             &mut fragments,
             self.profile.input_modalities.contains(&Modality::Image),

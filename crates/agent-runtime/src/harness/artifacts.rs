@@ -362,7 +362,23 @@ impl ToolOutputProcessor for ArtifactOffloader {
             return Ok(ToolOutputPatch::outcome(outcome));
         }
 
-        let preview = head_tail_preview(&encoded, self.preview_chars);
+        // The artifact owns the exact bytes. Do not turn a slice of a data URL
+        // or a signed download link into model-visible preview text.
+        let mut outcome = outcome;
+        let projected = match &mut outcome.content {
+            ToolContent::Inline(parts) => {
+                agent_runtime_core::content::audio::project(parts, &mut |_, _| false)
+            }
+            ToolContent::Artifact { .. } => false,
+        };
+        let preview = if projected {
+            head_tail_preview(
+                &serde_json::to_vec(&outcome).expect("already encoded outcome"),
+                self.preview_chars,
+            )
+        } else {
+            head_tail_preview(&encoded, self.preview_chars)
+        };
         let idempotency = Fingerprint::of_fields([
             b"artifact-tool-output".as_slice(),
             view.session.as_str().as_bytes(),
@@ -508,6 +524,34 @@ mod tests {
             usage: Arc::from([]),
             now: Timestamp::ZERO,
         }
+    }
+
+    #[tokio::test]
+    async fn audio_artifact_retains_original_but_not_in_preview_text() {
+        let store = Arc::new(MemoryArtifactStore::default());
+        let offloader = ArtifactOffloader::new(store.clone())
+            .with_threshold_bytes(1)
+            .unwrap();
+        let mut outcome = ToolOutcome::text("sound");
+        outcome.content = vec![ContentPart::Audio {
+            url: "https://example.org/private".into(),
+            duration_seconds: 3,
+            transcript: None,
+        }]
+        .into();
+        let patch = offloader.process(&view(), outcome.clone()).await.unwrap();
+        let ToolContent::Artifact {
+            reference, preview, ..
+        } = patch.outcome.content
+        else {
+            panic!("expected artifact")
+        };
+        let preview = preview[0].as_text().unwrap();
+        assert!(preview.contains("3s") && !preview.contains("private"));
+        assert_eq!(
+            store.values.lock().unwrap()[&reference.id].1,
+            serde_json::to_vec(&outcome).unwrap()
+        );
     }
 
     #[tokio::test]

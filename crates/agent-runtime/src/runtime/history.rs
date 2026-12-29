@@ -221,6 +221,11 @@ mod tests {
                     url: "image".into(),
                     detail: None,
                 },
+                ContentPart::Audio {
+                    url: "data:audio/wav;base64,AA==".into(),
+                    duration_seconds: 12,
+                    transcript: Some("hello".into()),
+                },
                 ContentPart::ToolCall(call.clone()),
             ]),
             Message::tool_result(ToolResultBlock {

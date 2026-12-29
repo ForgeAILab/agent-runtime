@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anthropic;
+mod audio;
 pub mod catalog;
 pub mod citation;
 #[cfg(feature = "command-provider")]

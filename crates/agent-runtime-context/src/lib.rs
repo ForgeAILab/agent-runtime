@@ -21,6 +21,7 @@
 //! fingerprints, which is what makes replay and cache-prefix reuse meaningful.
 #![forbid(unsafe_code)]
 
+mod audio_projection;
 pub mod budget;
 pub mod cache;
 pub mod compaction;

@@ -1214,6 +1214,7 @@ struct TurnMachine {
     driver: Driver,
     fallback_index: usize,
     fallback_failures: Vec<String>,
+    rejected_routes: std::collections::BTreeSet<usize>,
     model_route_error: Option<RuntimeError>,
     state: Arc<Mutex<SessionState>>,
     execution: Arc<SessionExecutionContext>,

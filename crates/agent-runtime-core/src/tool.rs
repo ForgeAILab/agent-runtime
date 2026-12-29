@@ -1066,7 +1066,7 @@ pub fn sanitize_tool_error_message(message: impl AsRef<str>) -> String {
 pub struct ToolOutcome {
     /// A machine-readable value.
     pub value: Value,
-    /// Optional rich, model-facing content (text/image). Empty renders `value`.
+    /// Optional rich, model-facing content (text/image/audio). Empty renders `value`.
     #[serde(default, skip_serializing_if = "ToolContent::is_empty")]
     pub content: ToolContent,
     /// Whether the tool reported a domain error.
@@ -1115,7 +1115,7 @@ impl ToolOutcome {
 
     /// Renders this outcome into a canonical, model-facing [`ToolResultBlock`],
     /// truncating the complete rendered content to `output_limit` units. Text
-    /// uses character counts; images use their estimated token cost.
+    /// uses character counts; images and audio use their estimated token cost.
     pub fn into_result_block(
         self,
         call_id: ToolCallId,
@@ -1163,6 +1163,9 @@ fn rendered_size(part: &ContentPart) -> usize {
     match part {
         ContentPart::Text { text } | ContentPart::Reasoning { text, .. } => text.chars().count(),
         ContentPart::Image { .. } => IMAGE_TOKEN_COST,
+        ContentPart::Audio {
+            duration_seconds, ..
+        } => crate::content::audio::tokens(*duration_seconds) as usize,
         ContentPart::ToolCall(call) => {
             call.name.chars().count() + call.arguments.to_string().chars().count()
         }
@@ -1191,9 +1194,10 @@ fn truncate_part(part: ContentPart, limit: usize) -> ContentPart {
                 producer,
             }
         }
-        ContentPart::Image { .. } | ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
-            ContentPart::text(truncation_marker(limit))
-        }
+        ContentPart::Image { .. }
+        | ContentPart::Audio { .. }
+        | ContentPart::ToolCall(_)
+        | ContentPart::ToolResult(_) => ContentPart::text(truncation_marker(limit)),
     }
 }
 

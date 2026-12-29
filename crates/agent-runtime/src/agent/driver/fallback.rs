@@ -88,6 +88,8 @@ impl TurnMachine {
         self.fallback_index = index.expect("validated route index");
         self.fallback_failures =
             serde_json::from_value(record.value["failures"].clone()).unwrap_or_default();
+        self.rejected_routes =
+            serde_json::from_value(record.value["rejected_routes"].clone()).unwrap_or_default();
         self.apply_model_route(route.expect("validated route"));
         self
     }
@@ -107,6 +109,11 @@ impl TurnMachine {
         self.driver.first_response_timeout_ms = route.first_response_timeout_ms;
     }
 
+    pub(super) fn next_route(&self) -> Option<usize> {
+        (self.fallback_index..self.driver.fallback_routes.len())
+            .find(|index| !self.rejected_routes.contains(index))
+    }
+
     pub(super) fn advance_model(
         &mut self,
         reason: ModelFallbackReason,
@@ -118,15 +125,29 @@ impl TurnMachine {
         let from_model = outgoing.model.clone();
         self.fallback_failures
             .push(format!("{from_provider}/{from_model}: {detail}"));
-        let Some(route) = self
-            .driver
-            .fallback_routes
-            .get(self.fallback_index)
-            .cloned()
-        else {
+        if reason == ModelFallbackReason::CredentialRejected {
+            // Remember positions, not credential material. A later failure on an
+            // unrelated binding must not send us back to the rejected one.
+            let binding = self.driver.provider.credential_binding();
+            for (index, route) in self
+                .driver
+                .fallback_routes
+                .iter()
+                .enumerate()
+                .skip(self.fallback_index)
+            {
+                if route.provider() == from_provider
+                    && route.provider.credential_binding() == binding
+                {
+                    self.rejected_routes.insert(index);
+                }
+            }
+        }
+        let Some(index) = self.next_route() else {
             return false;
         };
-        self.fallback_index += 1;
+        let route = self.driver.fallback_routes[index].clone();
+        self.fallback_index = index + 1;
         let timeout = self.driver.first_response_timeout_ms;
         self.apply_model_route(route);
         let incoming = self.driver.planner(&self.execution).profile();

@@ -2094,6 +2094,12 @@ pub struct ProviderAttempt {
 /// A host-injected LLM backend.
 #[async_trait]
 pub trait Provider: Send + Sync + fmt::Debug {
+    /// Distinguish credential bindings under the same configured provider name.
+    /// By default that name identifies one credential across all its models.
+    fn credential_binding(&self) -> Option<crate::provider_credential::CredentialBinding<'_>> {
+        None
+    }
+
     /// The models this provider can serve.
     fn describe(&self) -> Vec<ModelDescriptor>;
 

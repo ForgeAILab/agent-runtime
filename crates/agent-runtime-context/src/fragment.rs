@@ -330,6 +330,15 @@ fn push_part_text(out: &mut String, part: &ContentPart) {
     }
     match part {
         ContentPart::Text { text } | ContentPart::Reasoning { text, .. } => out.push_str(text),
+        ContentPart::Audio {
+            url,
+            duration_seconds,
+            transcript,
+        } => out.push_str(&agent_runtime_core::content::audio::placeholder(
+            url,
+            *duration_seconds,
+            transcript.as_deref(),
+        )),
         ContentPart::Image { url, detail } => {
             out.push_str(url);
             if let Some(detail) = detail {

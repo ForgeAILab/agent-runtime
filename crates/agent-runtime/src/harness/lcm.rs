@@ -1019,7 +1019,11 @@ impl LcmCoordinator {
             }
             // Preserve tool arguments/results and other non-text context in
             // the projected tail. This is rendering, never an instruction.
-            let rendered = serde_json::to_string(message)?;
+            let mut tail_message = message.clone();
+            agent_runtime_core::content::audio::project(&mut tail_message.content, &mut |_, _| {
+                false
+            });
+            let rendered = serde_json::to_string(&tail_message)?;
             let length = rendered.chars().count().saturating_add(1);
             if used.saturating_add(length) > budget {
                 break;

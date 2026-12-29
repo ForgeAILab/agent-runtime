@@ -171,7 +171,7 @@ fn has_meaningful_content(input: &UserInput) -> bool {
     input.parts.iter().any(|part| match part {
         ContentPart::Text { text } => !text.trim().is_empty(),
         ContentPart::Reasoning { text, .. } => !text.trim().is_empty(),
-        ContentPart::Image { url, .. } => !url.trim().is_empty(),
+        ContentPart::Image { url, .. } | ContentPart::Audio { url, .. } => !url.trim().is_empty(),
         ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => true,
     })
 }
@@ -183,6 +183,21 @@ mod tests {
 
     fn mailbox(limits: SteerLimits) -> SteerMailbox {
         SteerMailbox::new(TurnId::new("turn-1"), limits)
+    }
+
+    #[test]
+    fn audio_only_steering_requires_a_nonempty_reference() {
+        let input = |url: &str| UserInput {
+            parts: vec![ContentPart::Audio {
+                url: url.into(),
+                duration_seconds: 3,
+                transcript: None,
+            }],
+        };
+        assert!(has_meaningful_content(&input(
+            "https://example.org/clip.wav"
+        )));
+        assert!(!has_meaningful_content(&input("  ")));
     }
 
     #[test]

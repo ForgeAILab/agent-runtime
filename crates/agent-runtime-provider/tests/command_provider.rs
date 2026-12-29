@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use agent_runtime_core::cancel::{CancelReason, Cancellation};
 use agent_runtime_core::clock::{Deadline, SystemClock};
+use agent_runtime_core::content::{ContentPart, Message, Role};
 use agent_runtime_core::ids::{AttemptId, RequestId, SessionId};
 use agent_runtime_core::provider::{
     AuthKind, Capabilities, FinishReason, ModelDescriptor, ModelId, Provider,
@@ -77,6 +78,7 @@ struct FixtureAdapter {
     capabilities: Capabilities,
     stdin: Vec<u8>,
     prepares: Arc<AtomicUsize>,
+    messages: std::sync::Mutex<Vec<Message>>,
     probe: bool,
     vendor_extensions: bool,
     decoder_coordination: Option<(PathBuf, PathBuf)>,
@@ -88,6 +90,7 @@ impl FixtureAdapter {
             capabilities,
             stdin: Vec::new(),
             prepares: Arc::new(AtomicUsize::new(0)),
+            messages: Default::default(),
             probe: false,
             vendor_extensions: false,
             decoder_coordination: None,
@@ -126,10 +129,11 @@ impl CommandAdapter for FixtureAdapter {
 
     fn prepare(
         &self,
-        _request: &ProviderRequest,
+        request: &ProviderRequest,
         _context: &ProviderCallContext,
     ) -> Result<CommandAttempt, ProviderError> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
+        self.messages.lock().unwrap().clone_from(&request.messages);
         let decoder: Box<dyn CommandOutputDecoder> =
             if let Some((release_child, child_wrote_stderr)) = &self.decoder_coordination {
                 Box::new(CoordinatedJsonLinesDecoder {
@@ -272,6 +276,28 @@ fn config_rejects_relative_paths_and_invalid_bounds() {
             field: "max_stdout_bytes"
         })
     ));
+}
+
+#[tokio::test]
+async fn command_adapter_receives_audio_as_text_before_prepare() {
+    let adapter = Arc::new(FixtureAdapter::new(capabilities(false)));
+    let provider = command_provider(
+        shell_script(&[r#"{"type":"finish","reason":"stop"}"#]),
+        adapter.clone(),
+        CommandLimits::default(),
+    );
+    let mut request = request();
+    request.messages.push(Message {
+        role: Role::User,
+        content: vec![ContentPart::Audio {
+            url: "https://example.org/private".into(),
+            duration_seconds: 4,
+            transcript: Some("speech".into()),
+        }],
+    });
+    collect(&provider, request).await;
+    let prompt = adapter.messages.lock().unwrap()[0].joined_text();
+    assert!(prompt.contains("speech") && prompt.contains("4s") && !prompt.contains("private"));
 }
 
 #[tokio::test]

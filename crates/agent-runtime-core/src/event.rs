@@ -143,7 +143,9 @@ use crate::usage::UsageRecord;
 ///
 /// Bumped to 18 for [`RuntimeEvent::ChildOutcomesDelivered`]. Additive;
 /// earlier envelopes have no serving-turn delivery event.
-pub const SCHEMA_VERSION: u32 = 18;
+///
+/// Bumped to 19 for the `credential_rejected` model fallback reason.
+pub const SCHEMA_VERSION: u32 = 19;
 
 /// Why a canonical persistent goal projection changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +295,8 @@ pub enum ModelFallbackReason {
     FirstResponseTimeout,
     /// Its credential's usage window is exhausted.
     QuotaExhausted,
+    /// The credential was rejected and renewal could not recover the request.
+    CredentialRejected,
     /// Its bounded transient retries failed.
     TransientFailure,
     /// The candidate cannot serve the current request.

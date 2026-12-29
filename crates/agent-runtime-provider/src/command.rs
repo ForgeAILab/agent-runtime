@@ -586,9 +586,10 @@ impl Provider for CommandProvider {
 
     async fn stream(
         &self,
-        request: ProviderRequest,
+        mut request: ProviderRequest,
         context: ProviderCallContext,
     ) -> Result<ProviderStream, ProviderError> {
+        super::audio::project(&mut request, false);
         if context.cancel.is_cancelled() {
             return Err(provider_error(
                 ProviderErrorKind::Cancelled,

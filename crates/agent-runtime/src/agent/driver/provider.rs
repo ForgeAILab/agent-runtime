@@ -1813,22 +1813,19 @@ impl Driver {
                         provider_error_kind: None,
                     };
                 }
-                if safe_to_advance
-                    && matches!(
-                        perr.kind,
-                        ProviderErrorKind::Unavailable
-                            | ProviderErrorKind::LimitExhausted
-                            | ProviderErrorKind::Network
-                            | ProviderErrorKind::Timeout
-                            | ProviderErrorKind::Server
-                            | ProviderErrorKind::RateLimited
-                    )
-                {
-                    let reason = match perr.kind {
-                        ProviderErrorKind::Unavailable => ModelFallbackReason::Unavailable,
-                        ProviderErrorKind::LimitExhausted => ModelFallbackReason::QuotaExhausted,
-                        _ => ModelFallbackReason::TransientFailure,
-                    };
+                let reason = match perr.kind {
+                    ProviderErrorKind::Auth if has_next_route => {
+                        Some(ModelFallbackReason::CredentialRejected)
+                    }
+                    ProviderErrorKind::Unavailable => Some(ModelFallbackReason::Unavailable),
+                    ProviderErrorKind::LimitExhausted => Some(ModelFallbackReason::QuotaExhausted),
+                    ProviderErrorKind::Network
+                    | ProviderErrorKind::Timeout
+                    | ProviderErrorKind::Server
+                    | ProviderErrorKind::RateLimited => Some(ModelFallbackReason::TransientFailure),
+                    _ => None,
+                };
+                if let Some(reason) = reason.filter(|_| safe_to_advance) {
                     return ProviderTurnOutcome::Fallback {
                         error: perr,
                         reason,

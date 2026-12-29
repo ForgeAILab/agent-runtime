@@ -679,7 +679,9 @@ fn translate_history(
                                 input.push(builtin.step);
                             }
                         }
-                        ContentPart::Image { .. } | ContentPart::ToolResult(_) => {
+                        ContentPart::Image { .. }
+                        | ContentPart::Audio { .. }
+                        | ContentPart::ToolResult(_) => {
                             return Err(bad_request(
                                 "unsupported Gemini assistant content in canonical history",
                             ));
@@ -2035,6 +2037,12 @@ async fn take_terminal(
 
 #[async_trait]
 impl<T: HttpTransport> Provider for GeminiInteractionsProvider<T> {
+    fn credential_binding(
+        &self,
+    ) -> Option<agent_runtime_core::provider_credential::CredentialBinding<'_>> {
+        Some(self.credential_source.binding(&self.credential_target))
+    }
+
     fn pre_output_replay_safe(&self, request: &ProviderRequest) -> bool {
         request.hosted_tools.iter().all(|tool| {
             matches!(
@@ -2059,9 +2067,10 @@ impl<T: HttpTransport> Provider for GeminiInteractionsProvider<T> {
 
     async fn stream(
         &self,
-        request: ProviderRequest,
+        mut request: ProviderRequest,
         ctx: ProviderCallContext,
     ) -> Result<ProviderStream, ProviderError> {
+        super::audio::project(&mut request, false);
         let payload = self.build_payload(&request)?;
         let body = serde_json::to_vec(&payload)
             .map_err(|_| bad_request("Gemini request could not be encoded"))?;

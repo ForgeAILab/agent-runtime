@@ -947,7 +947,9 @@ fn to_anthropic_message(msg: &Message) -> Option<Value> {
                             "input": call.arguments,
                         }));
                     }
-                    ContentPart::Image { .. } | ContentPart::ToolResult(_) => {}
+                    ContentPart::Image { .. }
+                    | ContentPart::Audio { .. }
+                    | ContentPart::ToolResult(_) => {}
                 }
             }
             (!blocks.is_empty()).then(|| json!({"role": "assistant", "content": blocks}))
@@ -1706,6 +1708,15 @@ fn event_to_events(
 
 #[async_trait]
 impl<T: HttpTransport> Provider for AnthropicProvider<T> {
+    fn credential_binding(
+        &self,
+    ) -> Option<agent_runtime_core::provider_credential::CredentialBinding<'_>> {
+        self.config
+            .api_key
+            .as_ref()
+            .map(agent_runtime_core::provider_credential::CredentialBinding::static_key)
+    }
+
     fn pre_output_replay_safe(&self, request: &ProviderRequest) -> bool {
         request.hosted_tools.iter().all(|tool| {
             matches!(
@@ -1734,9 +1745,10 @@ impl<T: HttpTransport> Provider for AnthropicProvider<T> {
 
     async fn stream(
         &self,
-        request: ProviderRequest,
+        mut request: ProviderRequest,
         ctx: ProviderCallContext,
     ) -> Result<ProviderStream, ProviderError> {
+        super::audio::project(&mut request, false);
         super::tool_names::validate(&request)?;
         let tool_names = super::tool_names::ToolNames::new(&request);
         let payload = self.build_payload(&request)?;

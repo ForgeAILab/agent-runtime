@@ -1359,6 +1359,14 @@ fn chunk_to_events(
 
 #[async_trait]
 impl<T: HttpTransport> Provider for OpenAiProvider<T> {
+    fn credential_binding(
+        &self,
+    ) -> Option<agent_runtime_core::provider_credential::CredentialBinding<'_>> {
+        self.credential_source
+            .as_ref()
+            .map(|source| source.binding(&self.credential_target))
+    }
+
     fn loads_abilities_in_place(&self) -> bool {
         true
     }
@@ -1391,9 +1399,10 @@ impl<T: HttpTransport> Provider for OpenAiProvider<T> {
 
     async fn stream(
         &self,
-        request: ProviderRequest,
+        mut request: ProviderRequest,
         ctx: ProviderCallContext,
     ) -> Result<ProviderStream, ProviderError> {
+        super::audio::project(&mut request, false);
         if !request.hosted_tools.is_empty() {
             return Err(ProviderError::new(
                 ProviderErrorKind::Unsupported,

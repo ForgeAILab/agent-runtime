@@ -19,6 +19,32 @@ pub const MAX_PROVIDER_CREDENTIAL_TARGET_CHARS: usize = 128;
 /// Maximum length of an opaque credential revision.
 pub const MAX_PROVIDER_CREDENTIAL_REVISION_CHARS: usize = 128;
 
+/// Equality-only, borrowed credential identity for comparing routes of one
+/// provider. Never serialize, hash, or acquire a lease to compare bindings.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CredentialBinding<'a> {
+    target: Option<&'a ProviderCredentialTarget>,
+    key: Option<&'a Secret>,
+}
+
+impl<'a> CredentialBinding<'a> {
+    /// A configured renewable credential scope.
+    pub fn target(target: &'a ProviderCredentialTarget) -> Self {
+        Self {
+            target: Some(target),
+            key: None,
+        }
+    }
+
+    /// A static credential, compared in place even across independent adapters.
+    pub fn static_key(key: &'a Secret) -> Self {
+        Self {
+            target: None,
+            key: Some(key),
+        }
+    }
+}
+
 /// A bounded host-assigned scope for one provider credential source.
 ///
 /// Targets distinguish configured providers without carrying an endpoint,
@@ -221,6 +247,11 @@ impl std::error::Error for ProviderCredentialError {}
 /// deadline and must return only fixed, redaction-safe errors.
 #[async_trait]
 pub trait ProviderCredentialSource: Send + Sync + fmt::Debug {
+    /// Identifies the configured binding without reading or refreshing a lease.
+    fn binding<'a>(&'a self, target: &'a ProviderCredentialTarget) -> CredentialBinding<'a> {
+        CredentialBinding::target(target)
+    }
+
     /// Acquires a lease valid for at least `minimum_validity_ms` from the time
     /// of return, or a non-expiring lease.
     async fn acquire(
@@ -267,6 +298,10 @@ impl fmt::Debug for StaticProviderCredentialSource {
 
 #[async_trait]
 impl ProviderCredentialSource for StaticProviderCredentialSource {
+    fn binding<'a>(&'a self, _: &'a ProviderCredentialTarget) -> CredentialBinding<'a> {
+        CredentialBinding::static_key(&self.secret)
+    }
+
     async fn acquire(
         &self,
         _target: &ProviderCredentialTarget,
@@ -313,6 +348,21 @@ mod tests {
         assert!(!format!("{revision:?}").contains("account-shaped"));
         assert!(ProviderCredentialTarget::new("").is_err());
         assert!(ProviderCredentialRevision::new("").is_err());
+    }
+
+    #[test]
+    fn fallback_compares_configured_credentials_not_static_lease_revisions() {
+        let target = ProviderCredentialTarget::new("first").unwrap();
+        let other = ProviderCredentialTarget::new("second").unwrap();
+        let source = |key| StaticProviderCredentialSource::new(Secret::new(key));
+        let first = source("key-canary");
+        assert_eq!(first.binding(&target), source("key-canary").binding(&other));
+        assert_ne!(first.binding(&target), source("different").binding(&target));
+        assert_ne!(
+            CredentialBinding::target(&target),
+            CredentialBinding::target(&other)
+        );
+        assert!(!format!("{:?}", first.binding(&target)).contains("canary"));
     }
 
     #[test]
