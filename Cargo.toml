@@ -73,6 +73,14 @@ all = { level = "warn", priority = -1 }
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 
+# Full debug info made the build folder reach 35 GB. Backtraces keep file and
+# line for the workspace's own crates; panics name their location either way.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
