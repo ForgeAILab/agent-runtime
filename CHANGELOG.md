@@ -7,6 +7,8 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-28
+
 ### Added
 
 - `Provider::loads_abilities_in_place` lets exact-prefix adapters return tool
