@@ -194,3 +194,56 @@ fn manifest_requiring(revision: RegistryRevision) -> RunManifest {
         revision,
     )])
 }
+
+#[test]
+fn lcm_events_remain_readable_without_a_coordinator() {
+    let events: Vec<EventEnvelope> = serde_json::from_str(include_str!(
+        "../../../agent-runtime-testkit/src/conformance/fixtures/event-envelope-v15-lcm.json"
+    ))
+    .unwrap();
+    assert!(matches!(
+        events[0].payload,
+        RuntimeEvent::LcmLifecycle { .. }
+    ));
+}
+
+#[tokio::test]
+async fn saved_lcm_state_requires_a_coordinator_before_resume() {
+    #[derive(Debug)]
+    struct Saved;
+
+    #[async_trait::async_trait]
+    impl SessionStore for Saved {
+        async fn load(&self, id: &SessionId) -> Result<Option<SessionSnapshot>, RuntimeError> {
+            Ok(Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "history": [], "updated": 0,
+                    "extension_state": { "harness.lcm": {
+                        "revision": "lcm-checkpoint-1", "value": {"schema_version": 1}
+                    }}
+                }))
+                .unwrap(),
+            ))
+        }
+        async fn save(&self, _: &SessionSnapshot) -> Result<(), RuntimeError> {
+            panic!("unsupported state must not be overwritten")
+        }
+    }
+    let runtime = RuntimeBuilder::new(ModelId::new("fake"))
+        .provider(Arc::new(FakeProvider::text_reply("done")))
+        .model_profile(profile())
+        .session_store(Arc::new(Saved))
+        .build()
+        .unwrap();
+    let error = runtime
+        .start_session(StartSession::resume(SessionId::new("saved")))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("RuntimeBuilder::lcm"), "{error}");
+    #[cfg(not(feature = "lcm"))]
+    {
+        let command = serde_json::from_str(r#"{"mode":"create","lcm_policy":"retire"}"#).unwrap();
+        let error = runtime.start_session(command).await.unwrap_err();
+        assert!(error.message.contains("`lcm` feature"), "{error}");
+    }
+}

@@ -331,10 +331,10 @@ pub async fn assert_terminal_artifacts_recover_after_parent_ledger_failure() {
                 .load_latest(&child_session)
                 .await
                 .expect("checkpoint load")
+                && checkpoint.state.is_terminal()
+                && artifacts.artifact_count() == 2
             {
-                if checkpoint.state.is_terminal() && artifacts.artifact_count() == 2 {
-                    break checkpoint;
-                }
+                break checkpoint;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

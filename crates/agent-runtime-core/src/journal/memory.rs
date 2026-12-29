@@ -1073,13 +1073,11 @@ mod structured_json_tests {
             if let Some(state) = snapshot
                 .extension_state
                 .get_mut(RUNTIME_PREVIOUS_CACHE_NAMESPACE)
-            {
-                if state.value["entries"]
+                && state.value["entries"]
                     .as_array()
                     .is_some_and(|entries| entries.len() > 100)
-                {
-                    state.value = json!({"entries": "[redacted]"});
-                }
+            {
+                state.value = json!({"entries": "[redacted]"});
             }
             Ok(snapshot)
         }

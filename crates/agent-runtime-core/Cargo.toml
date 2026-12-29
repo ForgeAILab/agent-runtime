@@ -28,8 +28,7 @@ futures-core.workspace = true
 # contains a panicking check at its boundary (security-enforcement's "Bounded
 # enforcement path") without `unsafe_code`, and `join_all` runs registered
 # checks concurrently while preserving their sorted-by-id input order. Already
-# a workspace dependency used by agent-runtime, agent-runtime-provider, and
-# agent-runtime-obs; this is not a new third-party dependency.
+# a workspace dependency used by agent-runtime and agent-runtime-provider.
 futures-util.workspace = true
 tokio = { workspace = true }
 tokio-util.workspace = true

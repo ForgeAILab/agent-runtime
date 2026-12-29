@@ -3,11 +3,7 @@ name = "agent-runtime-mcp"
 description = "Model Context Protocol client that publishes a server's tools as agent-runtime abilities."
 version.workspace = true
 edition.workspace = true
-# Above the workspace's 1.86: `rmcp` declares 1.88, and a package cannot promise
-# a compiler older than the one its dependency needs. The contract asks for
-# "1.86 or newer", so this is a declaration, not a violation — but it does mean
-# a host that pins 1.86 can take every other package here and not this one.
-rust-version = "1.88"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

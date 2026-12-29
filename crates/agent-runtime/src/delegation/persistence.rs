@@ -184,13 +184,12 @@ impl DelegationCoordinator {
                         )));
                     }
                     let terminal = terminal_finish(&checkpoint.state);
-                    if let Some(finish) = terminal.clone() {
-                        if let Some(publication) = self
+                    if let Some(finish) = terminal.clone()
+                        && let Some(publication) = self
                             .reconcile_terminal_checkpoint(&child, &session, &checkpoint, finish)
                             .await?
-                        {
-                            publications.push(publication);
-                        }
+                    {
+                        publications.push(publication);
                     }
                     let incompatibility = if terminal.is_some() {
                         None

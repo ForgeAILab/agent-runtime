@@ -905,14 +905,13 @@ impl CheckpointEvidence<'_> {
                 "checkpoint active history boundary is outside canonical history",
             ));
         }
-        if let TurnState::Accepted { input } = self.state {
-            if snapshot.history_message(self.active_history_start)
+        if let TurnState::Accepted { input } = self.state
+            && snapshot.history_message(self.active_history_start)
                 != Some(&input.clone().into_message())
-            {
-                return Err(RuntimeError::conflict(
-                    "accepted checkpoint input does not match canonical history",
-                ));
-            }
+        {
+            return Err(RuntimeError::conflict(
+                "accepted checkpoint input does not match canonical history",
+            ));
         }
         match self.state {
             #[cfg(feature = "external-agent")]
@@ -1046,12 +1045,12 @@ impl CheckpointEvidence<'_> {
                 ));
             }
         }
-        if let TurnState::CacheOperationPrepared { operation } = self.state {
-            if operation.attempt.is_some() {
-                return Err(RuntimeError::conflict(
-                    "prepared cache checkpoint crossed the start attribution boundary",
-                ));
-            }
+        if let TurnState::CacheOperationPrepared { operation } = self.state
+            && operation.attempt.is_some()
+        {
+            return Err(RuntimeError::conflict(
+                "prepared cache checkpoint crossed the start attribution boundary",
+            ));
         }
         if matches!(
             self.state,
@@ -1065,12 +1064,11 @@ impl CheckpointEvidence<'_> {
         if let TurnState::Completing { visible_output, .. }
         | TurnState::PublishingTerminal { visible_output, .. }
         | TurnState::Terminal { visible_output, .. } = self.state
+            && *visible_output != self.visible_output
         {
-            if *visible_output != self.visible_output {
-                return Err(RuntimeError::conflict(
-                    "terminal state and checkpoint visible-output progress disagree",
-                ));
-            }
+            return Err(RuntimeError::conflict(
+                "terminal state and checkpoint visible-output progress disagree",
+            ));
         }
         if *self.operation_fingerprint
             != checkpoint_operation_fingerprint_from_state(
@@ -1103,12 +1101,11 @@ impl CheckpointEvidence<'_> {
             slots,
             ..
         } = self.state
+            && !slots_correspond(source_calls, slots)
         {
-            if !slots_correspond(source_calls, slots) {
-                return Err(RuntimeError::conflict(
-                    "checkpoint tool slots do not correspond to their source calls",
-                ));
-            }
+            return Err(RuntimeError::conflict(
+                "checkpoint tool slots do not correspond to their source calls",
+            ));
         }
         if let TurnState::ExecutingTools {
             source_calls,
@@ -1120,12 +1117,11 @@ impl CheckpointEvidence<'_> {
             completed,
             ..
         } = self.state
+            && !results_form_prefix(source_calls, completed)
         {
-            if !results_form_prefix(source_calls, completed) {
-                return Err(RuntimeError::conflict(
-                    "checkpoint tool results are not an ordered source-call prefix",
-                ));
-            }
+            return Err(RuntimeError::conflict(
+                "checkpoint tool results are not an ordered source-call prefix",
+            ));
         }
         if let TurnState::ToolOutcomeReady {
             source_calls,
@@ -1133,12 +1129,11 @@ impl CheckpointEvidence<'_> {
             outcome_index,
             ..
         } = self.state
+            && (*outcome_index != completed.len() || source_calls.get(*outcome_index).is_none())
         {
-            if *outcome_index != completed.len() || source_calls.get(*outcome_index).is_none() {
-                return Err(RuntimeError::conflict(
-                    "checkpoint raw tool outcome is not the next canonical source slot",
-                ));
-            }
+            return Err(RuntimeError::conflict(
+                "checkpoint raw tool outcome is not the next canonical source slot",
+            ));
         }
         if let TurnState::AwaitingInteraction {
             source_calls,

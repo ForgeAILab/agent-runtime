@@ -334,13 +334,13 @@ pub fn plan_leaf_with_frontier(
     sizer: &dyn LcmSizer,
     expected_frontier: LcmSequence,
 ) -> Result<Option<LeafPlan>, LcmError> {
-    if let Some(first) = entries.first() {
-        if first.sequence != expected_frontier {
-            return Err(LcmError::SequenceGap {
-                expected: expected_frontier.get(),
-                actual: first.sequence.get(),
-            });
-        }
+    if let Some(first) = entries.first()
+        && first.sequence != expected_frontier
+    {
+        return Err(LcmError::SequenceGap {
+            expected: expected_frontier.get(),
+            actual: first.sequence.get(),
+        });
     }
     let selected = select_tool_safe_blocks(entries, target_tokens, sizer)?;
     let selected_entries = selected

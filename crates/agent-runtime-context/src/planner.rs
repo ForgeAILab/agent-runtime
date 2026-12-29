@@ -505,24 +505,25 @@ impl<'a> ContextPlanner<'a> {
             let required_report = BudgetReport::compute(&required, self.sizer, &self.budget);
             let recoverable = required_report.fits_budget();
 
-            if recoverable && !compaction_attempted {
-                if let Some(compactor) = self.compactor {
-                    let reduced = compactor
-                        .compact_with_sizer(&fragments, &report, &self.budget, self.sizer)
-                        .map_err(|err| ContextError::compaction(err.to_string()))?;
-                    if let Some(result) = reduced {
-                        validate_compacted(&fragments, &result.fragments, &result.outcome)
-                            .map_err(|error| ContextError::compaction(error.to_string()))?;
-                        let mut outcome = result.outcome;
-                        let original_tokens = report.total_input_tokens;
-                        return self
-                            .plan_inner(result.fragments, true, image_projection)
-                            .map(|plan| {
-                                outcome.reclaimed_tokens =
-                                    original_tokens.saturating_sub(plan.input_tokens());
-                                plan.with_compaction_outcome(outcome)
-                            });
-                    }
+            if recoverable
+                && !compaction_attempted
+                && let Some(compactor) = self.compactor
+            {
+                let reduced = compactor
+                    .compact_with_sizer(&fragments, &report, &self.budget, self.sizer)
+                    .map_err(|err| ContextError::compaction(err.to_string()))?;
+                if let Some(result) = reduced {
+                    validate_compacted(&fragments, &result.fragments, &result.outcome)
+                        .map_err(|error| ContextError::compaction(error.to_string()))?;
+                    let mut outcome = result.outcome;
+                    let original_tokens = report.total_input_tokens;
+                    return self
+                        .plan_inner(result.fragments, true, image_projection)
+                        .map(|plan| {
+                            outcome.reclaimed_tokens =
+                                original_tokens.saturating_sub(plan.input_tokens());
+                            plan.with_compaction_outcome(outcome)
+                        });
                 }
             }
 
@@ -552,21 +553,21 @@ impl<'a> ContextPlanner<'a> {
             return Err(ContextError::budget_exceeded(report, message));
         }
 
-        if report.confidence == EstimationConfidence::Estimated {
-            if let Some(slack) = self.policy.max_estimated_slack {
-                let headroom = report
-                    .input_budget
-                    .saturating_sub(report.total_input_tokens);
-                if headroom < slack {
-                    return Err(ContextError::budget_exceeded(
-                        report,
-                        format!(
-                            "estimated plan is within {headroom} tokens of the input \
+        if report.confidence == EstimationConfidence::Estimated
+            && let Some(slack) = self.policy.max_estimated_slack
+        {
+            let headroom = report
+                .input_budget
+                .saturating_sub(report.total_input_tokens);
+            if headroom < slack {
+                return Err(ContextError::budget_exceeded(
+                    report,
+                    format!(
+                        "estimated plan is within {headroom} tokens of the input \
                              budget, under the configured {slack}-token confidence \
                              margin; use an exact sizer or raise headroom",
-                        ),
-                    ));
-                }
+                    ),
+                ));
             }
         }
 

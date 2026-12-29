@@ -36,60 +36,18 @@ jobs:
       - name: build
         run: cargo build --workspace --all-features
       - name: test
-        run: cargo test --workspace --all-features
+        run: cargo test --workspace --all-features -- --test-threads=4
       - name: doc tests
         run: cargo test --workspace --doc
 
-  # Minimum-supported-Rust-version verification (compatibility-contract:
-  # "Declared toolchain and license"). Production packages must build without a
-  # newer compiler than the declared MSRV.
-  #
-  # Every production package is listed explicitly. A partial list is how an
-  # MSRV violation reaches a release: a `let`-chain in a package nobody built
-  # on 1.86 compiles fine on stable and fails only for the consumer.
-  #
-  # `agent-runtime-mcp` is deliberately absent: `rmcp` declares 1.88, so the
-  # package declares 1.88 too and is verified by the `msrv-mcp` job below.
+  # Check the isolated default graph as well as all optional integrations.
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.86.0
-      - name: build production packages on MSRV
-        run: >
-          cargo build
-          -p agent-runtime-registry
-          -p agent-runtime-core
-          -p agent-runtime-ability
-          -p agent-runtime-plugins
-          -p agent-runtime-provider
-          -p agent-runtime-context
-          -p agent-runtime-lcm
-          -p agent-runtime-obs
-          -p agent-runtime
-      - name: build production packages on MSRV with all features
-        run: >
-          cargo build --all-features
-          -p agent-runtime-registry
-          -p agent-runtime-core
-          -p agent-runtime-ability
-          -p agent-runtime-plugins
-          -p agent-runtime-provider
-          -p agent-runtime-context
-          -p agent-runtime-lcm
-          -p agent-runtime-obs
-          -p agent-runtime
-
-  # The MCP client's own declared minimum, which its MCP protocol dependency
-  # pushes above the workspace's. Verified separately so the 1.86 promise the
-  # rest of the workspace makes stays a promise nobody quietly broke.
-  msrv-mcp:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
-      - name: build the MCP client and CLI on their declared MSRV
-        run: cargo build --all-features -p agent-runtime-mcp -p agent-runtime-cli
+      - run: cargo build --locked -p agent-runtime
+      - run: cargo build --locked --workspace --all-features
 
   # Default-feature dependency boundaries (package-architecture: "Dependency-light
   # registry and ability packages"). These are contracts, not preferences: a
@@ -111,6 +69,21 @@ jobs:
           echo "$tree"
           test "$(echo "$tree" | grep -c .)" -eq 2
           echo "$tree" | grep -q agent-runtime-registry
+      # The testkit enables LCM for conformance. Test the facade in isolation
+      # so feature unification cannot hide a dependency or an ungated API.
+      - name: runtime defaults exclude LCM
+        run: |
+          tree=$(cargo tree -p agent-runtime --locked -e normal)
+          if grep -q agent-runtime-lcm <<< "$tree"; then exit 1; fi
+          cargo test --locked -p agent-runtime -- --test-threads=4
+      - name: runtime can enable LCM without provider-backed summaries
+        run: cargo test --locked -p agent-runtime --features lcm --lib -- --test-threads=4
+      - name: normal workspace dependencies share a SHA-2 stack
+        run: |
+          tree=$(cargo tree --workspace --locked -e normal --prefix none)
+          grep -q '^sha2 v0\.11\.' <<< "$tree"
+          duplicates=$(cargo tree --workspace --locked -d -e normal)
+          if grep -E '^(sha2|digest|block-buffer|crypto-common|cpufeatures|hashbrown) ' <<< "$duplicates"; then exit 1; fi
       - name: context builds without a provider or network client
         run: cargo build -p agent-runtime-context
       - name: LCM builds without a provider, storage engine, or network client

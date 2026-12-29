@@ -1,14 +1,19 @@
 //! Private immutable views over the unchanged public owned history surface.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
+#[cfg(feature = "lcm")]
+use std::sync::{Mutex, Weak};
 
 use agent_runtime_core::content::{ContentPart, Message};
+#[cfg(feature = "lcm")]
 use agent_runtime_core::error::RuntimeError;
+#[cfg(feature = "lcm")]
 use agent_runtime_registry::{Fingerprint, FingerprintHasher};
 
 #[derive(Default)]
 pub(crate) struct HistoryGenerations {
     current: Option<Arc<HistoryGeneration>>,
+    #[cfg(feature = "lcm")]
     cleanup: Option<(
         agent_runtime_core::ids::SessionId,
         Weak<crate::harness::LcmCoordinator>,
@@ -26,10 +31,12 @@ pub(crate) struct HistoryGeneration {
     pub(crate) history: Arc<[Message]>,
     // Shared only by verified append successors. Hashes exclude the closing
     // array bracket, and are initialized lazily for LCM sessions only.
+    #[cfg(feature = "lcm")]
     hashes: Arc<Mutex<Vec<FingerprintHasher>>>,
 }
 
 impl HistoryGenerations {
+    #[cfg(feature = "lcm")]
     pub(crate) fn register_cleanup(
         &mut self,
         session: &agent_runtime_core::ids::SessionId,
@@ -45,11 +52,12 @@ impl HistoryGenerations {
         let _profile =
             agent_runtime_core::journal::profile::enter_sync("rt.runtime.history_capture");
         let previous = self.current.as_ref();
-        if let Some(previous) = previous {
-            if messages_match(&previous.history, history) {
-                return previous.clone();
-            }
+        if let Some(previous) = previous
+            && messages_match(&previous.history, history)
+        {
+            return previous.clone();
         }
+        #[cfg(feature = "lcm")]
         let hashes = previous
             .filter(|previous| {
                 history
@@ -60,6 +68,7 @@ impl HistoryGenerations {
             .unwrap_or_default();
         let generation = Arc::new(HistoryGeneration {
             history: Arc::from(history),
+            #[cfg(feature = "lcm")]
             hashes,
         });
         self.current = Some(generation.clone());
@@ -114,16 +123,18 @@ fn numbers_match(left: &serde_json::Value, right: &serde_json::Value) -> bool {
     }
 }
 
+#[cfg(feature = "lcm")]
 impl Drop for HistoryGenerations {
     fn drop(&mut self) {
-        if let (Some((session, lcm)), Some(generation)) = (&self.cleanup, &self.current) {
-            if let Some(lcm) = lcm.upgrade() {
-                lcm.release_history(session, generation);
-            }
+        if let (Some((session, lcm)), Some(generation)) = (&self.cleanup, &self.current)
+            && let Some(lcm) = lcm.upgrade()
+        {
+            lcm.release_history(session, generation);
         }
     }
 }
 
+#[cfg(feature = "lcm")]
 impl HistoryGeneration {
     pub(crate) fn lineage(&self) -> Weak<Mutex<Vec<FingerprintHasher>>> {
         Arc::downgrade(&self.hashes)
@@ -160,7 +171,7 @@ impl HistoryGeneration {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lcm"))]
 mod tests {
     use super::*;
     use agent_runtime_core::content::{ContentPart, ToolCall, ToolResultBlock};

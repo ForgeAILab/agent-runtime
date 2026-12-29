@@ -739,7 +739,7 @@ impl CacheAuthority {
         let mut hasher = Sha256::new();
         hasher.update(b"agent-runtime.cache-authority\0");
         hasher.update(self.0.as_bytes());
-        format!("{:x}", hasher.finalize())
+        agent_runtime_registry::hex_digest(&hasher.finalize())
     }
 }
 

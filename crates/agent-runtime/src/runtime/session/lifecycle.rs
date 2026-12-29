@@ -143,6 +143,7 @@ impl SessionHandle {
         f(state.history())
     }
 
+    #[cfg(feature = "lcm")]
     /// Expands one opaque LCM node through the host-authorized coordinator.
     ///
     /// The caller supplies only the bounded request. The runtime resolves the

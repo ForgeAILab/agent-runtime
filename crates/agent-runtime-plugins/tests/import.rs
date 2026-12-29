@@ -74,6 +74,10 @@ fn openclaw_metadata_and_supporting_documents_are_reviewed() {
     assert!(item.info().warnings.iter().any(|m| m.contains("scripts")));
     assert!(item.info().warnings.iter().any(|m| m.contains("install")));
     let reviewed = &item.info().sha256;
+    assert_eq!(
+        reviewed,
+        "73e1d5aafcd792d7e1c50a6b6817549772e51ba601f77fc7138b6df6ee3281e6"
+    );
     put(
         dir,
         "packs/old-name/references/style.md",

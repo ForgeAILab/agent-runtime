@@ -615,10 +615,10 @@ fn validate_request(
                 "Responses reasoning token budgets are not supported",
             ));
         }
-        if let Some(effort) = reasoning.effort.as_deref() {
-            if effort.trim().is_empty() || effort.chars().count() > MAX_REASONING_EFFORT_CHARS {
-                return Err(bad_request("Responses reasoning effort is invalid"));
-            }
+        if let Some(effort) = reasoning.effort.as_deref()
+            && (effort.trim().is_empty() || effort.chars().count() > MAX_REASONING_EFFORT_CHARS)
+        {
+            return Err(bad_request("Responses reasoning effort is invalid"));
         }
     }
     let named_tool_missing = match &request.tool_choice {
@@ -1222,19 +1222,19 @@ impl StreamState {
     }
 
     fn resolve_tool_index(&self, event: &Value) -> Result<u32, ProviderError> {
-        if let Some(output_index) = optional_u32(event, "output_index")? {
-            if let Some(slot) = self.tools.get(&output_index) {
-                return self
-                    .tool_by_call_id
-                    .get(&slot.call_id)
-                    .copied()
-                    .ok_or_else(|| malformed("Responses function argument had no active call"));
-            }
+        if let Some(output_index) = optional_u32(event, "output_index")?
+            && let Some(slot) = self.tools.get(&output_index)
+        {
+            return self
+                .tool_by_call_id
+                .get(&slot.call_id)
+                .copied()
+                .ok_or_else(|| malformed("Responses function argument had no active call"));
         }
-        if let Some(item_id) = optional_string(event, "item_id") {
-            if let Some(index) = self.tool_by_item_id.get(&item_id) {
-                return Ok(*index);
-            }
+        if let Some(item_id) = optional_string(event, "item_id")
+            && let Some(index) = self.tool_by_item_id.get(&item_id)
+        {
+            return Ok(*index);
         }
         Err(malformed("Responses function argument had no active call"))
     }
@@ -1437,16 +1437,16 @@ fn finish_reasoning_item(
             slot.signature = Some(signature);
         }
     }
-    if !slot.signature_emitted {
-        if let Some(signature) = slot.signature.clone() {
-            slot.signature_emitted = true;
-            out.push(ProviderStreamEvent::ReasoningDelta {
-                text: String::new(),
-                redacted: slot.text.is_empty(),
-                signature: Some(signature),
-            });
-            state.saw_semantic_event = true;
-        }
+    if !slot.signature_emitted
+        && let Some(signature) = slot.signature.clone()
+    {
+        slot.signature_emitted = true;
+        out.push(ProviderStreamEvent::ReasoningDelta {
+            text: String::new(),
+            redacted: slot.text.is_empty(),
+            signature: Some(signature),
+        });
+        state.saw_semantic_event = true;
     }
     Ok(())
 }
@@ -1454,16 +1454,16 @@ fn finish_reasoning_item(
 fn flush_reasoning_signatures(state: &mut StreamState, out: &mut Vec<ProviderStreamEvent>) {
     let mut emitted = false;
     for slot in state.reasoning.values_mut() {
-        if !slot.signature_emitted {
-            if let Some(signature) = slot.signature.clone() {
-                slot.signature_emitted = true;
-                out.push(ProviderStreamEvent::ReasoningDelta {
-                    text: String::new(),
-                    redacted: slot.text.is_empty(),
-                    signature: Some(signature),
-                });
-                emitted = true;
-            }
+        if !slot.signature_emitted
+            && let Some(signature) = slot.signature.clone()
+        {
+            slot.signature_emitted = true;
+            out.push(ProviderStreamEvent::ReasoningDelta {
+                text: String::new(),
+                redacted: slot.text.is_empty(),
+                signature: Some(signature),
+            });
+            emitted = true;
         }
     }
     if emitted {
@@ -1686,20 +1686,20 @@ fn handle_output_item_done(
                     .get(&call_id)
                     .copied()
                     .ok_or_else(|| malformed("Responses function call index was invalid"))?;
-                if let Some(item_id) = optional_string(item, "id") {
-                    if existing_item_id.as_deref() != Some(item_id.as_str()) {
-                        return Err(malformed("Responses function call item id changed"));
-                    }
+                if let Some(item_id) = optional_string(item, "id")
+                    && existing_item_id.as_deref() != Some(item_id.as_str())
+                {
+                    return Err(malformed("Responses function call item id changed"));
                 }
-                if let Some(item_call_id) = optional_string(item, "call_id") {
-                    if item_call_id != call_id {
-                        return Err(malformed("Responses function call id changed"));
-                    }
+                if let Some(item_call_id) = optional_string(item, "call_id")
+                    && item_call_id != call_id
+                {
+                    return Err(malformed("Responses function call id changed"));
                 }
-                if let Some(name) = optional_string(item, "name") {
-                    if existing_name != name {
-                        return Err(malformed("Responses function call name changed"));
-                    }
+                if let Some(name) = optional_string(item, "name")
+                    && existing_name != name
+                {
+                    return Err(malformed("Responses function call name changed"));
                 }
                 if let Some(arguments) = optional_string(item, "arguments") {
                     state.append_tool_arguments(index, &arguments, true, out)?;

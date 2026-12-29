@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 pre-1.0 semantic versioning: while the major version is `0`, minor releases may
 contain breaking changes and are coordinated with consumer proposals.
 
-## [Unreleased]
+## [Unreleased] — 0.19.0
 
 ### Added
 
@@ -17,6 +17,19 @@ contain breaking changes and are coordinated with consumer proposals.
   duration, the client uses the WAV header or estimates from decoded size.
 
 ### Changed
+
+- **Breaking:** Enable `agent-runtime`'s `lcm` feature for `agent_runtime::lcm`,
+  `RuntimeBuilder::lcm`, soft turn boundaries, idle LCM compaction and expansion.
+  `provider-summary` enables `lcm` too. Flat summaries need neither feature.
+  To resume a saved LCM session, enable the feature **and** configure its
+  coordinator. No session or journal conversion is needed.
+- **Breaking:** Use Rust 1.88 or newer for all workspace packages. Refresh your
+  lockfile for `sha2` 0.11. Existing digests and IDs are unchanged.
+- **Breaking:** The `obs` feature, `agent-runtime-obs` and the reference
+  `agent-runtime-cli` executable are removed. Drop those dependencies and the
+  feature. Attach a host `EventObserver` or subscribe to session events, and
+  run turns from your own executable (see `agent-runtime`'s `quickstart`
+  example). The separate `agent-runtime-agent-cli` adapters are unchanged.
 
 - **Breaking:** `ImageWindow` literals now need `high` and `max_bytes`.
   Set `high` above twice `inline` to replace older images less often and

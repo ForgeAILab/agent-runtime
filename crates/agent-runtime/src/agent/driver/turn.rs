@@ -42,7 +42,9 @@ impl TurnMachine {
             acceptance,
             checkpoint: None,
             child_delivery: Default::default(),
+            #[cfg(feature = "lcm")]
             ordinary_lcm_intent_saved: false,
+            #[cfg(feature = "lcm")]
             ordinary_lcm_hard_admitted: false,
             #[cfg(feature = "external-agent")]
             external_call: None,
@@ -88,7 +90,9 @@ impl TurnMachine {
                     .extension(crate::delegation::TURN_DELIVERY_NAMESPACE),
             )?,
             checkpoint: Some(restored),
+            #[cfg(feature = "lcm")]
             ordinary_lcm_intent_saved: false,
+            #[cfg(feature = "lcm")]
             ordinary_lcm_hard_admitted: false,
             #[cfg(feature = "external-agent")]
             external_call: None,
@@ -105,13 +109,11 @@ impl TurnMachine {
             agent_runtime_core::journal::profile::enter_sync("rt.runtime.capture_snapshot");
         let mut state = self.state.lock().expect("session state poisoned");
         let mut extensions = self.execution.snapshot_extension_state_for_journal(true);
-        if !include_manifests {
-            if let Some(delivery) = self.child_delivery.checkpoint()? {
-                extensions.insert(
-                    crate::delegation::TURN_DELIVERY_NAMESPACE.to_owned(),
-                    Arc::new(delivery),
-                );
-            }
+        if !include_manifests && let Some(delivery) = self.child_delivery.checkpoint()? {
+            extensions.insert(
+                crate::delegation::TURN_DELIVERY_NAMESPACE.to_owned(),
+                Arc::new(delivery),
+            );
         }
         extensions.remove(super::fallback::ROUTE_STATE_NAMESPACE);
         if self.fallback_index > 0 {
@@ -608,6 +610,7 @@ impl TurnMachine {
         // the immutable store. Save its canonical source first, so a crash
         // after that append can use the existing exact append-successor proof
         // rather than losing a hard-admitted turn's response/history.
+        #[cfg(feature = "lcm")]
         if self.ordinary_lcm_hard_admitted && self.execution.persistence.has_session_store() {
             let persist_gate = self.execution.persist_gate();
             let _persist_gate = persist_gate.lock().await;
@@ -665,20 +668,19 @@ impl TurnMachine {
                 return;
             }
         };
-        if self.execution.persistence.has_session_store() {
-            if let Err(error) = self
+        if self.execution.persistence.has_session_store()
+            && let Err(error) = self
                 .execution
                 .persistence
                 .save_snapshot_view(&terminal_view)
                 .await
-            {
-                // TurnCompleted was published exactly once in this process.
-                // Keep PublishingTerminal recoverable and report the failed
-                // durability barrier without emitting a second terminal.
-                self.emitter
-                    .emit(Some(self.turn_id.clone()), RuntimeEvent::Error { error });
-                return;
-            }
+        {
+            // TurnCompleted was published exactly once in this process.
+            // Keep PublishingTerminal recoverable and report the failed
+            // durability barrier without emitting a second terminal.
+            self.emitter
+                .emit(Some(self.turn_id.clone()), RuntimeEvent::Error { error });
+            return;
         }
 
         let checkpoint_view = {
@@ -723,8 +725,10 @@ impl TurnMachine {
             .map(|checkpoint| checkpoint.deadline)
             .ok_or_else(|| RuntimeError::internal("turn has no active deadline"))?;
         let history = self.execution.shared_history(
+            #[cfg(feature = "lcm")]
             self.emitter.session(),
             self.state.lock().expect("session state poisoned").history(),
+            #[cfg(feature = "lcm")]
             self.driver.history_lcm.as_ref(),
         );
         let usage: Arc<[UsageRecord]> = Arc::from(
@@ -787,7 +791,7 @@ impl TurnMachine {
             )
             .await?;
             if outcome.retry_admission {
-                if descriptor.id().as_str() != LCM_COMPONENT_ID {
+                if !cfg!(feature = "lcm") || descriptor.id().as_str() != LCM_COMPONENT_ID {
                     return Err(RuntimeError::conflict(format!(
                         "before-provider component `{}` requested an unsupported retry",
                         descriptor.id()
@@ -830,9 +834,10 @@ impl TurnMachine {
                 updates.push((descriptor.id().as_str().to_owned(), state.into_state()));
             }
             for record in patch.usage {
-                if descriptor.id().as_str() != LCM_COMPONENT_ID
+                if !cfg!(feature = "lcm")
+                    || descriptor.id().as_str() != LCM_COMPONENT_ID
                     || record.source != UsageSource::SemanticSummary
-                    || record.provenance.purpose.as_deref() != Some(LCM_SUMMARY_PURPOSE)
+                    || record.provenance.purpose.as_deref() != Some(SEMANTIC_SUMMARY_PURPOSE)
                 {
                     return Err(RuntimeError::conflict(format!(
                         "before-provider component `{}` attempted to publish non-LCM usage",
@@ -865,6 +870,7 @@ impl TurnMachine {
             self.emitter
                 .emit(Some(self.turn_id.clone()), event.into_runtime_event());
         }
+        #[cfg(feature = "lcm")]
         if !self.execution.persistence.has_checkpoint_store()
             && (retry_admission || self.ordinary_lcm_intent_saved)
             && self.execution.persistence.has_session_store()
@@ -912,8 +918,10 @@ impl TurnMachine {
             .map(|checkpoint| checkpoint.deadline)
             .ok_or_else(|| RuntimeError::internal("turn has no active deadline"))?;
         let history = self.execution.shared_history(
+            #[cfg(feature = "lcm")]
             self.emitter.session(),
             self.state.lock().expect("session state poisoned").history(),
+            #[cfg(feature = "lcm")]
             self.driver.history_lcm.as_ref(),
         );
         let usage: Arc<[UsageRecord]> = Arc::from(
@@ -1462,8 +1470,10 @@ impl TurnMachine {
             }
 
             let history = execution.shared_history(
+                #[cfg(feature = "lcm")]
                 emitter.session(),
                 state.lock().expect("session state poisoned").history(),
+                #[cfg(feature = "lcm")]
                 driver.history_lcm.as_ref(),
             );
             let mut planned_request = match driver
@@ -1923,13 +1933,13 @@ impl TurnMachine {
                         // persists an exchange every later turn is rejected
                         // for. A checkpointed host closes them when it
                         // finalizes or recovers the interrupted checkpoint.
-                        if !self.execution.persistence.has_checkpoint_store() {
-                            if let Some(checkpoint) = self.checkpoint.clone() {
-                                self.close_unanswered_tool_calls(
-                                    &checkpoint,
-                                    recovery::TURN_FAILED_BEFORE_RESULT,
-                                );
-                            }
+                        if !self.execution.persistence.has_checkpoint_store()
+                            && let Some(checkpoint) = self.checkpoint.clone()
+                        {
+                            self.close_unanswered_tool_calls(
+                                &checkpoint,
+                                recovery::TURN_FAILED_BEFORE_RESULT,
+                            );
                         }
                         self.emit_non_durable_failure(error, visible_output);
                         return;

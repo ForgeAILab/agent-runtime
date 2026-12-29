@@ -182,10 +182,10 @@ impl DelegationCoordinator {
                             status.tokens_used = tokens_used;
                             status.updated_at = coordinator.parent.inner().shared.clock.now();
                         });
-                        if let Some(budget) = max_tokens {
-                            if tokens_used > budget {
-                                handle.cancel(CancelReason::LimitReached);
-                            }
+                        if let Some(budget) = max_tokens
+                            && tokens_used > budget
+                        {
+                            handle.cancel(CancelReason::LimitReached);
                         }
                     }
                     RuntimeEvent::TurnCompleted { finish, .. } => {
@@ -392,10 +392,8 @@ pub(super) fn release_capacity(coordinator: &Arc<CoordinatorInner>, child: &Chil
             })
             .unwrap_or(false)
     };
-    if uses_shared {
-        if let Some(pool) = &coordinator.config.shared_capacity {
-            pool.release();
-        }
+    if uses_shared && let Some(pool) = &coordinator.config.shared_capacity {
+        pool.release();
     }
 }
 

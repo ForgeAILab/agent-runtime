@@ -48,13 +48,7 @@ macro_rules! digest_type {
             }
             /// Constructs from raw SHA-256 bytes, without granting read authority.
             pub fn from_bytes(bytes: [u8; 32]) -> Self {
-                let mut value = String::with_capacity(64);
-                const HEX: &[u8] = b"0123456789abcdef";
-                for b in bytes {
-                    value.push(HEX[(b >> 4) as usize] as char);
-                    value.push(HEX[(b & 15) as usize] as char);
-                }
-                Self(value)
+                Self(agent_runtime_registry::hex_digest(&bytes))
             }
             /// Explicitly exposes the digest for storage lookup; never default logging.
             pub fn as_str(&self) -> &str {

@@ -543,10 +543,10 @@ impl LcmWriter for LcmFixtureStore {
                     actual: entry.sequence.get(),
                 });
             }
-            if let Some(existing) = state.entry_ids.get(&entry.id) {
-                if state.entries.get(existing) != Some(entry) {
-                    return Err(LcmError::EntryConflict);
-                }
+            if let Some(existing) = state.entry_ids.get(&entry.id)
+                && state.entries.get(existing) != Some(entry)
+            {
+                return Err(LcmError::EntryConflict);
             }
             expected = entry.sequence.next().ok_or(LcmError::StoreFailure)?;
         }

@@ -94,10 +94,10 @@ impl JournalHead {
             self.snapshot.extensions.len,
             self.snapshot.extensions.height,
         )?;
-        if let Some(retirement) = &self.retirement {
-            if retirement.session != self.session || retirement.revision != self.revision {
-                return Err(conflict());
-            }
+        if let Some(retirement) = &self.retirement
+            && (retirement.session != self.session || retirement.revision != self.revision)
+        {
+            return Err(conflict());
         }
         Ok(())
     }

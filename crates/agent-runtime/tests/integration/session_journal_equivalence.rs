@@ -79,10 +79,10 @@ pub(crate) fn identity(snapshot: SessionSnapshot) -> Result<SessionSnapshot, Run
 fn redact(mut snapshot: SessionSnapshot) -> Result<SessionSnapshot, RuntimeError> {
     for message in &mut snapshot.history {
         for part in &mut message.content {
-            if let ContentPart::Text { text } = part {
-                if text.contains("secret") {
-                    *text = "[redacted]".to_owned();
-                }
+            if let ContentPart::Text { text } = part
+                && text.contains("secret")
+            {
+                *text = "[redacted]".to_owned();
             }
         }
     }
@@ -1674,17 +1674,17 @@ impl SessionJournal for Counting {
         let commit_started = Instant::now();
         let head = self.inner.commit(lease, batch).await?;
         submission.commit_elapsed = commit_started.elapsed();
-        if submission.state.is_none() {
-            if let Some(state) = state_id {
-                let bytes = self.inner.read(lease, &state).await?;
-                submission.state = Some(
-                    agent_runtime::core::journal::JournalObject { id: state, bytes }
-                        .decode::<agent_runtime::core::journal::ReferencedTurnState>(
-                            agent_runtime::core::journal::JournalObjectKind::TurnState,
-                        )?
-                        .tag,
-                );
-            }
+        if submission.state.is_none()
+            && let Some(state) = state_id
+        {
+            let bytes = self.inner.read(lease, &state).await?;
+            submission.state = Some(
+                agent_runtime::core::journal::JournalObject { id: state, bytes }
+                    .decode::<agent_runtime::core::journal::ReferencedTurnState>(
+                        agent_runtime::core::journal::JournalObjectKind::TurnState,
+                    )?
+                    .tag,
+            );
         }
         submission.new_objects = self.inner.object_count()?.saturating_sub(before_objects);
         submission.new_object_bytes = self.inner.object_bytes()?.saturating_sub(before_bytes);
@@ -3996,18 +3996,20 @@ async fn crash_matrix_barriers() -> Vec<CrashMatrixBarrier> {
         },
     );
 
-    let (idle_trace, idle_targets) =
-        crate::lcm_legacy_resume_integration::task_2_6_idle_compaction_trace().await;
-    let idle_trace = Arc::new(idle_trace);
-    for (label, target) in idle_targets {
-        ordinary.push(CrashMatrixBarrier {
-            label,
-            profile: CrashMatrixProfile::Plain,
-            trace: idle_trace.clone(),
-            target,
-        });
+    #[cfg(feature = "lcm")]
+    {
+        let (idle_trace, idle_targets) =
+            crate::lcm_legacy_resume_integration::task_2_6_idle_compaction_trace().await;
+        let idle_trace = Arc::new(idle_trace);
+        for (label, target) in idle_targets {
+            ordinary.push(CrashMatrixBarrier {
+                label,
+                profile: CrashMatrixProfile::Plain,
+                trace: idle_trace.clone(),
+                target,
+            });
+        }
     }
-
     let mut barriers = protected.into_values().collect::<Vec<_>>();
     barriers.extend(ordinary);
     barriers.sort_by(|left, right| left.label.cmp(&right.label));
@@ -4819,7 +4821,9 @@ crash_matrix_barrier_tests! {
     task_2_6_crash_matrix_fork_intent => "fork_intent";
     task_2_6_crash_matrix_fork_child_seed => "fork_child_seed";
     task_2_6_crash_matrix_fork_parent_supersession => "fork_parent_supersession";
+    #[cfg(feature = "lcm")]
     task_2_6_crash_matrix_idle_compaction_exact => "idle_compaction_exact";
+    #[cfg(feature = "lcm")]
     task_2_6_crash_matrix_idle_compaction_projection => "idle_compaction_projection";
 }
 
@@ -4829,14 +4833,11 @@ crash_matrix_barrier_tests! {
 #[test]
 fn task_2_6_native_barrier_crash_and_ambiguous_write_matrix() {
     let barriers = crash_matrix_inventory();
-    assert_eq!(
-        barriers.len(),
-        if cfg!(feature = "external-agent") {
-            30
-        } else {
-            29
-        }
-    );
+    // External execution adds a protected barrier. LCM adds both an exact
+    // checkpoint (10 cuts) and its ordinary projection (9 cuts).
+    let external = usize::from(cfg!(feature = "external-agent"));
+    let lcm = usize::from(cfg!(feature = "lcm"));
+    assert_eq!(barriers.len(), 27 + external + 2 * lcm);
     let inventory = barriers
         .iter()
         .map(|barrier| barrier.label.as_str())
@@ -4852,14 +4853,7 @@ fn task_2_6_native_barrier_crash_and_ambiguous_write_matrix() {
         .iter()
         .map(|barrier| crash_matrix_cases(barrier.trace[barrier.target].role).len())
         .sum::<usize>();
-    assert_eq!(
-        cases,
-        if cfg!(feature = "external-agent") {
-            293
-        } else {
-            283
-        }
-    );
+    assert_eq!(cases, 264 + 10 * external + 19 * lcm);
     println!(
         "TASK 2.6 MATRIX barriers={} distinct_cases={cases}",
         barriers.len()

@@ -339,17 +339,15 @@ fn validate_projection_inputs(
                 reason: "raw entries cannot precede the active prefix".into(),
             });
         }
-        if let Some(frontier) = nodes.last().and_then(|node| node.range.end.next()) {
-            if let Some(first_uncovered) = entries
+        if let Some(frontier) = nodes.last().and_then(|node| node.range.end.next())
+            && let Some(first_uncovered) = entries
                 .iter()
                 .find(|entry| entry.sequence > nodes.last().expect("first implies last").range.end)
-            {
-                if first_uncovered.sequence != frontier {
-                    return Err(LcmError::Invalid {
-                        reason: "raw suffix has a frontier gap".into(),
-                    });
-                }
-            }
+            && first_uncovered.sequence != frontier
+        {
+            return Err(LcmError::Invalid {
+                reason: "raw suffix has a frontier gap".into(),
+            });
         }
     } else if entries
         .first()

@@ -13,7 +13,8 @@ categories.workspace = true
 [dependencies]
 agent-runtime-core.workspace = true
 agent-runtime-lcm.workspace = true
-agent-runtime.workspace = true
+# The conformance suites exercise the integrated coordinator.
+agent-runtime = { workspace = true, features = ["lcm"] }
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
@@ -24,7 +25,7 @@ tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
 
 [features]
 default = []
-provider-summary = ["agent-runtime/provider-summary", "agent-runtime-lcm/provider-summary"]
+provider-summary = ["agent-runtime/provider-summary"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "rt-multi-thread", "test-util"] }

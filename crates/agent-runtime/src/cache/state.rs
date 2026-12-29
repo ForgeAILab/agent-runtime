@@ -391,12 +391,12 @@ impl CacheMechanism {
         let session_state = state.sessions.entry(session.clone()).or_default();
         let already_reserved = session_state.operations.contains(&result.operation);
         let already_completed = session_state.results.contains_key(&result.operation);
-        if let Some(existing) = session_state.operation_fingerprints.get(&result.operation) {
-            if !existing.matches(&fingerprint) {
-                // A conflicting duplicate must not terminalize or overwrite
-                // the original reservation/result.
-                return Ok(());
-            }
+        if let Some(existing) = session_state.operation_fingerprints.get(&result.operation)
+            && !existing.matches(&fingerprint)
+        {
+            // A conflicting duplicate must not terminalize or overwrite
+            // the original reservation/result.
+            return Ok(());
         }
         if already_reserved && !already_completed && !owns_reservation {
             // An in-flight reservation is indeterminate until its owner
@@ -499,10 +499,9 @@ impl CacheMechanism {
             .as_ref()
             .and_then(|evidence| evidence.guaranteed_until)
             .is_some_and(|until| self.clock.now() >= until)
+            && let Some(evidence) = record.evidence.as_mut()
         {
-            if let Some(evidence) = record.evidence.as_mut() {
-                evidence.guaranteed_until = None;
-            }
+            evidence.guaranteed_until = None;
         }
         record
     }

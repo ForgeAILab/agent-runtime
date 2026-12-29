@@ -1202,15 +1202,15 @@ impl EnvelopeRejectionContext {
         ) {
             error.retry_after_ms = error.retry_after_ms.or(self.retry_after_ms);
         }
-        if error.kind == ProviderErrorKind::RateLimited {
-            if let Some(exhaustion) = ratelimit::classify_rejection(
+        if error.kind == ProviderErrorKind::RateLimited
+            && let Some(exhaustion) = ratelimit::classify_rejection(
                 429,
                 &self.rate_limits,
                 error.retry_after_ms,
                 self.clock.now().as_millis(),
-            ) {
-                error = ratelimit::apply_exhaustion(error, exhaustion);
-            }
+            )
+        {
+            error = ratelimit::apply_exhaustion(error, exhaustion);
         }
         if saw_semantic_event {
             return error;
@@ -1323,20 +1323,20 @@ fn chunk_to_events(
     }
     let mut finish = None;
     for choice in chunk.choices {
-        if let Some(reasoning) = choice.delta.reasoning_content {
-            if !reasoning.is_empty() {
-                out.push(ProviderStreamEvent::ReasoningDelta {
-                    text: reasoning,
-                    redacted: false,
-                    // OpenAI-compatible streams carry no reasoning signature.
-                    signature: None,
-                });
-            }
+        if let Some(reasoning) = choice.delta.reasoning_content
+            && !reasoning.is_empty()
+        {
+            out.push(ProviderStreamEvent::ReasoningDelta {
+                text: reasoning,
+                redacted: false,
+                // OpenAI-compatible streams carry no reasoning signature.
+                signature: None,
+            });
         }
-        if let Some(content) = choice.delta.content {
-            if !content.is_empty() {
-                out.push(ProviderStreamEvent::TextDelta { text: content });
-            }
+        if let Some(content) = choice.delta.content
+            && !content.is_empty()
+        {
+            out.push(ProviderStreamEvent::TextDelta { text: content });
         }
         for tc in choice.delta.tool_calls {
             let (name, args) = match tc.function {
@@ -1675,8 +1675,8 @@ impl<T: HttpTransport> Provider for OpenAiProvider<T> {
             }
 
             // Flush any trailing partial frame.
-            if !emitted_finish {
-                if let Some(frame) = parser.finish() {
+            if !emitted_finish
+                && let Some(frame) = parser.finish() {
                     let data = frame.data.trim();
                     let is_error = frame.event.as_deref() == Some("error");
                     if data == "[DONE]" && !is_error {
@@ -1712,7 +1712,6 @@ impl<T: HttpTransport> Provider for OpenAiProvider<T> {
                         }
                     }
                 }
-            }
 
             // Always terminate with a Finish if the server ended the stream
             // without an explicit finish reason but did send content.

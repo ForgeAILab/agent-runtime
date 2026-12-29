@@ -62,10 +62,11 @@ struct LostAcknowledgement {
 }
 impl LostAcknowledgement {
     fn fail(&self, name: &str, session: &SessionId) -> Result<(), RuntimeError> {
-        if let Some((target, method, error)) = &*self.failure.lock().unwrap() {
-            if target == session && *method == name {
-                return Err(error.clone());
-            }
+        if let Some((target, method, error)) = &*self.failure.lock().unwrap()
+            && target == session
+            && *method == name
+        {
+            return Err(error.clone());
         }
         Ok(())
     }
@@ -152,10 +153,9 @@ impl JournalStorage for LostAcknowledgement {
         if self
             .hide_unreadable
             .load(std::sync::atomic::Ordering::SeqCst)
+            && let Some((session, _, _)) = &*self.failure.lock().unwrap()
         {
-            if let Some((session, _, _)) = &*self.failure.lock().unwrap() {
-                page.retain(|s| s != session);
-            }
+            page.retain(|s| s != session);
         }
         Ok(page)
     }
@@ -190,21 +190,20 @@ impl JournalStorage for LostAcknowledgement {
             request.max_items = request.max_items.saturating_sub(1).max(1);
         }
         let mut page = self.inner.collection_page(d, s, request).await?;
-        if let JournalCollectionItems::Members(ids) = &mut page.items {
-            if let Some((missing, duplicate)) = &*self.replace_member.lock().unwrap() {
-                for id in ids.iter_mut() {
-                    if id == missing {
-                        *id = duplicate.clone();
-                    }
+        if let JournalCollectionItems::Members(ids) = &mut page.items
+            && let Some((missing, duplicate)) = &*self.replace_member.lock().unwrap()
+        {
+            for id in ids.iter_mut() {
+                if id == missing {
+                    *id = duplicate.clone();
                 }
             }
         }
-        if repeat {
-            if let JournalCollectionItems::Members(ids) = &mut page.items {
-                if let Some(first) = repeated.or_else(|| ids.first().cloned()) {
-                    ids.push(first);
-                }
-            }
+        if repeat
+            && let JournalCollectionItems::Members(ids) = &mut page.items
+            && let Some(first) = repeated.or_else(|| ids.first().cloned())
+        {
+            ids.push(first);
         }
         Ok(page)
     }

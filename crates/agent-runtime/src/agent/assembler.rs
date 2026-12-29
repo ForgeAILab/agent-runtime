@@ -42,10 +42,10 @@ impl ToolCallAssembler {
         if id.is_some() {
             slot.id = id;
         }
-        if let Some(name) = name {
-            if !name.is_empty() {
-                slot.name = name;
-            }
+        if let Some(name) = name
+            && !name.is_empty()
+        {
+            slot.name = name;
         }
         slot.arguments.push_str(arguments);
     }

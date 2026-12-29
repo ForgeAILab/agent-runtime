@@ -91,10 +91,10 @@ pub(super) fn validate_resource_result(
         if resource.validate().is_err() {
             return Err(CacheOperationReason::InvalidIdentity);
         }
-        if let Some(expected) = expected {
-            if resource != expected {
-                return Err(CacheOperationReason::InvalidIdentity);
-            }
+        if let Some(expected) = expected
+            && resource != expected
+        {
+            return Err(CacheOperationReason::InvalidIdentity);
         }
     }
 
@@ -162,27 +162,27 @@ pub(super) fn validate_cache_result_semantics(result: &CacheOperationResult) -> 
             return Err("suspended cache result has an invalid terminal reason".to_owned());
         }
     }
-    if result.outcome == CacheOperationOutcome::Completed {
-        if let Some(evidence) = result.evidence.as_ref() {
-            if evidence.suspends_maintenance() {
-                return Err("completed cache result cannot carry miss/expiry evidence".to_owned());
+    if result.outcome == CacheOperationOutcome::Completed
+        && let Some(evidence) = result.evidence.as_ref()
+    {
+        if evidence.suspends_maintenance() {
+            return Err("completed cache result cannot carry miss/expiry evidence".to_owned());
+        }
+        let expected_state = match evidence.kind {
+            CacheEvidenceKind::Observation
+                if evidence.read_tokens.is_some_and(|tokens| tokens > 0)
+                    || evidence.write_tokens.is_some_and(|tokens| tokens > 0) =>
+            {
+                CacheState::WarmObserved
             }
-            let expected_state = match evidence.kind {
-                CacheEvidenceKind::Observation
-                    if evidence.read_tokens.is_some_and(|tokens| tokens > 0)
-                        || evidence.write_tokens.is_some_and(|tokens| tokens > 0) =>
-                {
-                    CacheState::WarmObserved
-                }
-                CacheEvidenceKind::Observation => CacheState::Eligible,
-                CacheEvidenceKind::Hit | CacheEvidenceKind::Written => CacheState::WarmObserved,
-                CacheEvidenceKind::Miss
-                | CacheEvidenceKind::Expired
-                | CacheEvidenceKind::Absent => unreachable!("suspending evidence handled above"),
-            };
-            if result.state != expected_state {
-                return Err("completed cache result state disagrees with evidence".to_owned());
+            CacheEvidenceKind::Observation => CacheState::Eligible,
+            CacheEvidenceKind::Hit | CacheEvidenceKind::Written => CacheState::WarmObserved,
+            CacheEvidenceKind::Miss | CacheEvidenceKind::Expired | CacheEvidenceKind::Absent => {
+                unreachable!("suspending evidence handled above")
             }
+        };
+        if result.state != expected_state {
+            return Err("completed cache result state disagrees with evidence".to_owned());
         }
     }
     Ok(())

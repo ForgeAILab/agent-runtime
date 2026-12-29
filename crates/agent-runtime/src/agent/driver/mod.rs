@@ -67,9 +67,9 @@ use crate::cache::CacheMechanism;
 use crate::harness::{
     CAPABILITY_ACTIVATE_TOOL_NAME, CAPABILITY_SEARCH_TOOL_NAME, ComponentDescriptor, ContextView,
     HarnessPipeline, HistoryProjection, HistoryView, IdleCompactionResult, LCM_COMPONENT_ID,
-    LCM_IDLE_COMPACTION_PURPOSE, LCM_SUMMARY_PURPOSE, LiveAbilityRuntime, ModelView,
-    QUESTIONNAIRE_TOOL_NAME, SEMANTIC_SUMMARY_COMPONENT_ID,
-    SEMANTIC_SUMMARY_IDLE_COMPACTION_PURPOSE, ToolOutputView, TurnCommitView,
+    LiveAbilityRuntime, ModelView, QUESTIONNAIRE_TOOL_NAME, SEMANTIC_SUMMARY_COMPONENT_ID,
+    SEMANTIC_SUMMARY_IDLE_COMPACTION_PURPOSE, SEMANTIC_SUMMARY_PURPOSE, ToolOutputView,
+    TurnCommitView,
 };
 use crate::ids::IdMinter;
 use crate::provider::retry::{is_retryable, is_unreachable};
@@ -532,6 +532,7 @@ pub struct Driver {
     harness: Arc<HarnessPipeline>,
     live_abilities: Option<Arc<LiveAbilityRuntime>>,
     manifest_window: std::num::NonZeroUsize,
+    #[cfg(feature = "lcm")]
     history_lcm: Option<Arc<crate::harness::LcmCoordinator>>,
     /// When present, every turn is executed by this backend instead of the
     /// provider/tool loop above. The two never interleave within one turn,
@@ -574,6 +575,7 @@ impl Driver {
         self
     }
 
+    #[cfg(feature = "lcm")]
     pub(crate) fn with_history_lcm(
         mut self,
         lcm: Option<Arc<crate::harness::LcmCoordinator>>,
@@ -656,6 +658,7 @@ impl Driver {
             harness,
             live_abilities,
             manifest_window,
+            #[cfg(feature = "lcm")]
             history_lcm: None,
             #[cfg(feature = "external-agent")]
             external: None,
@@ -719,21 +722,19 @@ impl Driver {
         let planner = self.planner_template.fork_session(&session);
         if let Some(persisted) =
             extension_state.get(crate::agent::planning::SENT_NOTES_STATE_NAMESPACE)
+            && !planner.restore_sent_notes(persisted)
         {
-            if !planner.restore_sent_notes(persisted) {
-                extension_state.remove(crate::agent::planning::SENT_NOTES_STATE_NAMESPACE);
-            }
+            extension_state.remove(crate::agent::planning::SENT_NOTES_STATE_NAMESPACE);
         }
-        if !defer_pending_interaction {
-            if let Some(persisted) =
+        if !defer_pending_interaction
+            && let Some(persisted) =
                 extension_state.get(crate::agent::planning::PREVIOUS_CACHE_STATE_NAMESPACE)
-            {
-                let outcome = planner
-                    .restore_previous_cache(persisted)
-                    .map_err(RuntimeError::conflict)?;
-                if outcome == PreviousCacheRestore::Rebased {
-                    extension_state.remove(crate::agent::planning::PREVIOUS_CACHE_STATE_NAMESPACE);
-                }
+        {
+            let outcome = planner
+                .restore_previous_cache(persisted)
+                .map_err(RuntimeError::conflict)?;
+            if outcome == PreviousCacheRestore::Rebased {
+                extension_state.remove(crate::agent::planning::PREVIOUS_CACHE_STATE_NAMESPACE);
             }
         }
         SessionExecutionContext::new_with_persistence(
@@ -766,7 +767,11 @@ impl Driver {
                     "semantic-summary",
                 )
             } else {
-                (LCM_COMPONENT_ID, LCM_IDLE_COMPACTION_PURPOSE, "LCM")
+                (
+                    LCM_COMPONENT_ID,
+                    SEMANTIC_SUMMARY_IDLE_COMPACTION_PURPOSE,
+                    "LCM",
+                )
             };
         for hook in self.harness.turn_commit() {
             let descriptor = hook.descriptor();
@@ -787,21 +792,23 @@ impl Driver {
                 Ok(result) => result,
                 Err(error) => return Err(error),
             };
-            if result.retry_after_checkpoint && descriptor.id().as_str() != LCM_COMPONENT_ID {
+            if result.retry_after_checkpoint
+                && (!cfg!(feature = "lcm") || descriptor.id().as_str() != LCM_COMPONENT_ID)
+            {
                 return Err(RuntimeError::conflict(format!(
                     "idle compaction component `{}` requested an unsupported retry",
                     descriptor.id()
                 )));
             }
-            if let Some(state) = &result.patch.state {
-                if state.revision != *descriptor.revision() {
-                    return Err(RuntimeError::conflict(format!(
-                        "idle compaction component `{}` returned state revision `{}` but declares `{}`",
-                        descriptor.id(),
-                        state.revision,
-                        descriptor.revision()
-                    )));
-                }
+            if let Some(state) = &result.patch.state
+                && state.revision != *descriptor.revision()
+            {
+                return Err(RuntimeError::conflict(format!(
+                    "idle compaction component `{}` returned state revision `{}` but declares `{}`",
+                    descriptor.id(),
+                    state.revision,
+                    descriptor.revision()
+                )));
             }
             if result.patch.usage.iter().any(|record| {
                 descriptor.id().as_str() != usage_component
@@ -1227,8 +1234,10 @@ struct TurnMachine {
     acceptance: Option<Arc<TurnAcceptance>>,
     checkpoint: Option<agent_runtime_core::checkpoint::JournalCheckpoint>,
     child_delivery: crate::delegation::TurnDelivery,
+    #[cfg(feature = "lcm")]
     /// An ordinary-only hard intent whose successor still needs publication.
     ordinary_lcm_intent_saved: bool,
+    #[cfg(feature = "lcm")]
     /// This turn crossed an ordinary hard-admission durability barrier.
     ordinary_lcm_hard_admitted: bool,
     #[cfg(feature = "external-agent")]

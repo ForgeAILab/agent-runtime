@@ -13,7 +13,7 @@ audited.
 | Exact revision | `7f51ccd4e073940d1d6f10c5eeb1efac4c0a35ca` (branch `master`) |
 | Donor license | `MIT OR Apache-2.0` |
 | Use here | Under the **MIT** option; upstream copyright notices retained (see `LICENSE`) |
-| Minimum Rust | 1.86 (matches this workspace) |
+| Minimum Rust | 1.86 (upstream) |
 
 ## Transfer method
 
@@ -48,7 +48,6 @@ release deletes its superseded copy in the same consumer change (see
 | `crates/nyx-provider/src/openai.rs` (payload build, `OpenAiStreamState`, `OpenAiToolCallAccumulator`) | `crates/agent-runtime-provider/src/openai.rs`, `crates/agent-runtime/src/agent/assembler.rs` | Refactored: request-build and chunk mapping neutralized; **streamed tool calls are now surfaced** as validated calls (donor discarded them); network access moved behind an injected `HttpTransport`; no `reqwest`, no Nyx catalog. |
 | `crates/nyx-provider/src/retry.rs` (`is_retryable`, `pick_delay`, backoff) | `crates/agent-runtime-provider/src/retry.rs` | Refactored: exponential backoff + rate-limit floor + `retry-after` honoring retained; vendor error-substring matching dropped. |
 | `crates/nyx-agent/src/system_prompt.rs` (`SectionBuilder`, `SystemPromptBuilder`, `StaticSection`/`FileSection`/`BudgetedFileSection`/`FnSection`, `budgeted_content`, token stats) | `crates/agent-runtime-context/src/prompt.rs` | Refactored: the composable section-assembly mechanism and budgeting retained; **removed** all Nyx product prompt text (`NYX_HARNESS`, `NYX_SAFETY`, component blurbs, phase prompts, workspace-bootstrap builders) and the `SkillsSection`; `nyx_core::PromptSection` replaced by a neutral local type; renders to core `Message`s. Landed first as the standalone `agent-runtime-prompt` crate, then **folded into `agent-runtime-context`**: the donor's token-stats estimator was dropped in favor of `SystemPromptBuilder::into_fragments`, which turns named sections into versioned `ContextFragment`s sized by the one authoritative `RequestSizer`. |
-| `crates/nyx-obs/src/{lib,fanout,file,stdout}.rs` (`EventSink`, `FanoutSink`, file/stdout sinks) | `crates/agent-runtime-obs/src/{lib,fanout,file,cli}.rs` | Refactored: the async `EventSink` + fanout + sink pattern retained; sinks operate on the runtime's canonical `EventEnvelope` instead of the donor's parallel `Event` enum (dropped); **added** the `SinkObserver` observer-hook bridge, the `drive` stream pump, the `ObsRow` SQL projection, and an opt-in `SqliteSink`; donor OpenTelemetry sink not transferred. |
 | `crates/nyx-tools/src/registry.rs` | `crates/agent-runtime-registry/src/collection.rs`, `crates/agent-runtime/src/tool/registry.rs` | Refactored: the name-conflict fail-closed registration, insertion-order preservation, and sealing were generalized into a neutral `Registry<T: Named>`/`Sealed<T>`. Landed first in `agent-runtime-ability`, then **moved into the registry kernel** as a generic primitive (re-exported from `agent-runtime-ability` for compatibility); the tool registry is now a thin specialization over it, holding tools via a local `ToolEntry` wrapper (the kernel's `Named` cannot be implemented directly for the foreign `Arc<dyn Tool>`), that keeps the JSON-schema validation. |
 | `crates/nyx-skills/src/manifest.rs` (`Skill`, `SkillSource`) | `crates/agent-runtime-ability/src/skill.rs` | Refactored: reduced to the neutral core of a skill — name, routing description, inline-or-file instructions, supporting files, and free-form metadata. **Removed** all Nyx product policy: `SKILL.md` frontmatter parsing, trust levels, requirement/OS checks, npm/package discovery, routing-description lint, guard scanning, and the skill taxonomy. |
 | `crates/nyx-agent/src/agent/engine.rs` (`ToolLoopEngine::run`) | `crates/agent-runtime/src/agent/driver.rs` | Refactored: control flow (assemble → stream → tools-or-done → append results → repeat) retained; **removed** all Nyx product policy (hard-coded prompts, product names, "FINAL STEP" text, presentation strings); **added** capability validation/downgrade, per-attempt retry recording, explicit turn deadline, and fail-closed approval. |
@@ -124,7 +123,7 @@ streaming, and test assertions are retained. The material refactor adds an
 explicit destination policy, Loopback checks, optional origin pinning,
 configurable connect timeout, and redaction of transport origin/request URLs.
 No upstream notices were present in that file; the repository MIT license
-continues to apply. The CLI retains only a compatibility policy wrapper.
+continues to apply. The former CLI wrapper has been retired.
 Smith and Open Forge transports were read-only admission/design references;
 no source or history was imported from those repositories and neither was
 modified. Their adoption remains consumer-owned work.

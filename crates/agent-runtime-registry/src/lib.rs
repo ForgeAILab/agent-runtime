@@ -46,7 +46,7 @@ pub use card::{MAX_SUMMARY_CHARS, MAX_TERM_CHARS, MAX_TERMS, MAX_TITLE_CHARS, Re
 pub use collection::{NameConflict, Named, Registry, Sealed};
 pub use entry::RegistryEntry;
 pub use error::RegistryError;
-pub use fingerprint::{Fingerprint, FingerprintHasher};
+pub use fingerprint::{Fingerprint, FingerprintHasher, hex_digest};
 pub use id::{EntryProvenance, RegistryDomain, RegistryId, RegistryRevision, RegistrySource};
 pub use security::{ArtifactKind, IsolationProfileId, Permission, TrustClass};
 pub use snapshot::RegistrySnapshot;

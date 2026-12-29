@@ -553,10 +553,9 @@ shared conformance fixtures.
 
 ## 17. Lossless Context Memory
 
-`LcmCoordinator` is now the one persisted semantic-history path. The old
-session-scoped rolling state is not a second active history or a compatibility
-alias. Hosts may depend on `agent-runtime-lcm` directly, or use the facade's
-`agent_runtime::lcm` re-export and `agent_runtime::harness` integration.
+Hosts may depend on `agent-runtime-lcm` directly, or enable the facade's
+`lcm` feature for the `agent_runtime::lcm` re-export and `agent_runtime::harness`
+integration. Flat summaries remain available without LCM.
 
 For direct package use, implement `LcmReader` and `LcmWriter` over the host's
 transactional store (`LcmStore` is the combined convenience bound). Mint one

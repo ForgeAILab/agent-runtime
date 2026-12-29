@@ -448,10 +448,10 @@ struct HintGuard<'a> {
 }
 impl Drop for HintGuard<'_> {
     fn drop(&mut self) {
-        if let Some(taken) = self.taken.take() {
-            if let Ok(mut dirty) = self.dirty.lock() {
-                dirty.extend(taken);
-            }
+        if let Some(taken) = self.taken.take()
+            && let Ok(mut dirty) = self.dirty.lock()
+        {
+            dirty.extend(taken);
         }
     }
 }
@@ -753,13 +753,13 @@ impl<S: JournalStorage> JournalEngine<S> {
                 }
             }
             loop {
-                if let Some(mark) = cursor.mark.as_mut() {
-                    if !self.refresh_mark_epoch(mark, false)? {
-                        let session = mark.session.clone();
-                        cursor.mark = None;
-                        Self::restart(cursor, call, failures, session);
-                        continue;
-                    }
+                if let Some(mark) = cursor.mark.as_mut()
+                    && !self.refresh_mark_epoch(mark, false)?
+                {
+                    let session = mark.session.clone();
+                    cursor.mark = None;
+                    Self::restart(cursor, call, failures, session);
+                    continue;
                 }
                 let step = if cursor.mark.is_some() {
                     self.mark_step(request, cursor, call, report, failures)
@@ -768,11 +768,11 @@ impl<S: JournalStorage> JournalEngine<S> {
                     self.next_session(request, cursor, call, local_pending, failures)
                         .await?
                 };
-                if let Some(mark) = &cursor.mark {
-                    if mark.charge() > call.cap {
-                        let session = mark.session.clone();
-                        Self::skip_over_capacity(cursor, call, failures, session);
-                    }
+                if let Some(mark) = &cursor.mark
+                    && mark.charge() > call.cap
+                {
+                    let session = mark.session.clone();
+                    Self::skip_over_capacity(cursor, call, failures, session);
                 }
                 match step {
                     Step::Continue => {}
@@ -1110,21 +1110,20 @@ impl<S: JournalStorage> JournalEngine<S> {
                     }
                 }
                 let mut pending = pin.roots.clone();
-                if let Some(record) = &mark.stored {
-                    if metadata.writer_epochs.contains(&record.writer_epoch) {
-                        if let Some(head) = &record.head {
-                            // Issuing an epoch at open does not mean it published.
-                            // Only follow that epoch's own tip; selected roots are
-                            // already recorded in the pin.
-                            if head
-                                .decode::<JournalHead>(JournalObjectKind::Head)
-                                .map_err(invalid_state)?
-                                .writer_epoch
-                                == record.writer_epoch
-                            {
-                                pending.push(head.id.clone());
-                            }
-                        }
+                if let Some(record) = &mark.stored
+                    && metadata.writer_epochs.contains(&record.writer_epoch)
+                    && let Some(head) = &record.head
+                {
+                    // Issuing an epoch at open does not mean it published.
+                    // Only follow that epoch's own tip; selected roots are
+                    // already recorded in the pin.
+                    if head
+                        .decode::<JournalHead>(JournalObjectKind::Head)
+                        .map_err(invalid_state)?
+                        .writer_epoch
+                        == record.writer_epoch
+                    {
+                        pending.push(head.id.clone());
                     }
                 }
                 mark.chain = Some(PinChain {
@@ -1234,10 +1233,10 @@ impl<S: JournalStorage> JournalEngine<S> {
                 ) => Some(id),
                 _ => None,
             };
-            if let Some(root) = proof_root {
-                if self.reuse_proof(mark, root, &call.leased_sessions)? {
-                    continue;
-                }
+            if let Some(root) = proof_root
+                && self.reuse_proof(mark, root, &call.leased_sessions)?
+            {
+                continue;
             }
             let fresh = match &item {
                 Frontier::Edge(id, expected) => mark

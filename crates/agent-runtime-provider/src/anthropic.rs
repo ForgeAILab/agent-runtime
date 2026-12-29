@@ -730,10 +730,11 @@ impl<T: HttpTransport> AnthropicProvider<T> {
                 // Legacy requests have no authoritative lane counts. Keep
                 // the old fallback: a tool-only prefix gets the marker on its
                 // final tool, while a system block carries it otherwise.
-                if marks && system_parts.is_empty() {
-                    if let Some(tool) = tools.last_mut() {
-                        tool["cache_control"] = breakpoint.clone();
-                    }
+                if marks
+                    && system_parts.is_empty()
+                    && let Some(tool) = tools.last_mut()
+                {
+                    tool["cache_control"] = breakpoint.clone();
                 }
             }
             if !system_parts.is_empty() {
@@ -802,13 +803,13 @@ impl<T: HttpTransport> AnthropicProvider<T> {
         }
 
         let mut output_config = Map::new();
-        if let Some(reasoning) = &request.reasoning {
-            if let Some(mut thinking) = thinking_config(reasoning, &mut output_config) {
-                if let Some(behavior) = self.config.thinking_block_binding {
-                    thinking["block_binding"] = json!({"prefix_mismatch_behavior": behavior});
-                }
-                obj.insert("thinking".into(), thinking);
+        if let Some(reasoning) = &request.reasoning
+            && let Some(mut thinking) = thinking_config(reasoning, &mut output_config)
+        {
+            if let Some(behavior) = self.config.thinking_block_binding {
+                thinking["block_binding"] = json!({"prefix_mismatch_behavior": behavior});
             }
+            obj.insert("thinking".into(), thinking);
         }
         if !obj.contains_key("thinking") && self.config.binds_default_thinking(request) {
             // The model thinks anyway; declaring the default lets the binding
@@ -882,17 +883,17 @@ fn mark_message(message: &mut Value) -> bool {
         }]);
         return true;
     }
-    if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
-        if let Some(block) = blocks.iter_mut().rev().find(|block| {
+    if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut)
+        && let Some(block) = blocks.iter_mut().rev().find(|block| {
             block.is_object()
                 && !matches!(
                     block.get("type").and_then(Value::as_str),
                     Some("thinking" | "redacted_thinking")
                 )
-        }) {
-            block["cache_control"] = json!({"type": "ephemeral"});
-            return true;
-        }
+        })
+    {
+        block["cache_control"] = json!({"type": "ephemeral"});
+        return true;
     }
     false
 }
@@ -1413,12 +1414,12 @@ fn flush_initial_inputs(state: &mut StreamState, out: &mut Vec<ProviderStreamEve
 }
 
 fn finish_text(state: &mut StreamState, index: u32, out: &mut Vec<ProviderStreamEvent>) {
-    if let Some(SearchTextBlock { text, citations }) = state.text.remove(&index) {
-        if !text.is_empty() {
-            out.push(ProviderStreamEvent::TextDelta {
-                text: super::hosted::render(&text, citations, &mut state.linked_sources),
-            });
-        }
+    if let Some(SearchTextBlock { text, citations }) = state.text.remove(&index)
+        && !text.is_empty()
+    {
+        out.push(ProviderStreamEvent::TextDelta {
+            text: super::hosted::render(&text, citations, &mut state.linked_sources),
+        });
     }
 }
 
@@ -1978,8 +1979,8 @@ impl<T: HttpTransport> Provider for AnthropicProvider<T> {
             }
 
             // Flush any trailing partial frame.
-            if !emitted_finish {
-                if let Some(frame) = parser.finish() {
+            if !emitted_finish
+                && let Some(frame) = parser.finish() {
                     let data = frame.data.trim();
                     if !data.is_empty() {
                         match decode_event(data) {
@@ -2016,7 +2017,6 @@ impl<T: HttpTransport> Provider for AnthropicProvider<T> {
                         }
                     }
                 }
-            }
 
             // A stream that ended without `message_stop` but did carry events
             // still terminates with an honest Finish.

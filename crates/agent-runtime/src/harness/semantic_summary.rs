@@ -541,10 +541,10 @@ impl SemanticSummaryCoordinator {
             .as_ref()
             .map(|state| self.decode_state(state))
             .transpose()?;
-        if let Some(existing) = &existing {
-            if existing.omit_prefix >= omit_prefix {
-                return Ok(TurnCommitPatch::default());
-            }
+        if let Some(existing) = &existing
+            && existing.omit_prefix >= omit_prefix
+        {
+            return Ok(TurnCommitPatch::default());
         }
         let source = &view.history[..omit_prefix];
         if !complete_tool_exchanges(source) {
@@ -1259,6 +1259,7 @@ mod tests {
         assert!(projection.provenance[0].source_artifact.is_some());
     }
 
+    #[cfg(feature = "lcm")]
     #[tokio::test]
     async fn schema_v1_writer_remains_legacy_decodable_for_both_purposes() {
         use super::super::legacy_semantic_summary::decode_legacy_semantic_summary;

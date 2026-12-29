@@ -18,6 +18,7 @@ impl ExtensionState {
     pub(crate) fn get(&self, key: &str) -> Option<&VersionedSessionState> {
         self.0.get(key).map(Arc::as_ref)
     }
+    #[cfg(any(test, feature = "lcm"))]
     pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut VersionedSessionState> {
         self.0.get_mut(key).map(Arc::make_mut)
     }

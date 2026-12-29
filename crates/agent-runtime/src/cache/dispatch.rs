@@ -993,10 +993,9 @@ impl CacheMechanism {
             }
             if let (Some(expected), Some(observed)) =
                 (operation.expected_read_tokens(), read_tokens)
+                && observed < expected
             {
-                if observed < expected {
-                    metrics.insert("cache_missed_tokens".into(), expected - observed);
-                }
+                metrics.insert("cache_missed_tokens".into(), expected - observed);
             }
 
             // An explicit cache-scoped expiry is stronger than a preceding
@@ -1034,12 +1033,11 @@ impl CacheMechanism {
                 // canonical observation: miss evidence deliberately
                 // suspends this identity, and a refresh guarantee would be a
                 // contradictory claim about the unusable baseline.
-                if !miss_observed {
-                    if let Some(cause) = select_refresh_cause(&contract, read_tokens, write_tokens)
-                    {
-                        normalized =
-                            normalized.with_contract_refresh(&contract, self.clock.now(), cause);
-                    }
+                if !miss_observed
+                    && let Some(cause) = select_refresh_cause(&contract, read_tokens, write_tokens)
+                {
+                    normalized =
+                        normalized.with_contract_refresh(&contract, self.clock.now(), cause);
                 }
                 let candidate = CacheOperationResult {
                     operation: operation.operation.clone(),
@@ -1297,48 +1295,48 @@ impl CacheMechanism {
                 return Ok(result);
             }
         };
-        if !reserved {
-            if let Err(reason) = self.reserve_operation(
+        if !reserved
+            && let Err(reason) = self.reserve_operation(
                 &session,
                 &operation.operation,
                 operation_fingerprint.clone(),
-            ) {
-                let result = rejected_result(
-                    operation.operation.clone(),
-                    Some(request_id.clone()),
-                    None,
-                    identity,
-                    purpose,
-                    self.current_state(&session, &operation.request.identity),
-                    reason,
-                );
-                if start_barrier.is_none() {
-                    self.emit_prepared(
-                        emitter,
-                        &result.operation,
-                        result.request.as_ref(),
-                        &result.identity,
-                        result.purpose,
-                    );
-                }
-                self.emit_rejected(
+            )
+        {
+            let result = rejected_result(
+                operation.operation.clone(),
+                Some(request_id.clone()),
+                None,
+                identity,
+                purpose,
+                self.current_state(&session, &operation.request.identity),
+                reason,
+            );
+            if start_barrier.is_none() {
+                self.emit_prepared(
                     emitter,
-                    result.operation.clone(),
+                    &result.operation,
                     result.request.as_ref(),
-                    result.attempt.as_ref(),
-                    result.identity.clone(),
-                    purpose,
-                    reason,
+                    &result.identity,
+                    result.purpose,
                 );
-                let result = self.emit_completed(
-                    &session,
-                    emitter,
-                    &result,
-                    operation_fingerprint.clone(),
-                    false,
-                )?;
-                return Ok(result);
             }
+            self.emit_rejected(
+                emitter,
+                result.operation.clone(),
+                result.request.as_ref(),
+                result.attempt.as_ref(),
+                result.identity.clone(),
+                purpose,
+                reason,
+            );
+            let result = self.emit_completed(
+                &session,
+                emitter,
+                &result,
+                operation_fingerprint.clone(),
+                false,
+            )?;
+            return Ok(result);
         }
 
         if start_barrier.is_none() {

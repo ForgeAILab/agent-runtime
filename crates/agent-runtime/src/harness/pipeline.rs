@@ -920,6 +920,7 @@ impl HarnessPipelineBuilder {
         self
     }
 
+    #[cfg(feature = "lcm")]
     /// Whether any registered phase contains the component identity.
     pub(crate) fn contains_component_id(&self, id: &str) -> bool {
         self.tool_view

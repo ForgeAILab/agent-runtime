@@ -117,42 +117,39 @@ impl LcmCoordinator {
         if let Some(totals) = slots
             .get_mut(&binding.session)
             .and_then(|slot| slot.totals.as_mut())
+            && totals.binding == *binding
+            && totals.dag_revision == before
+            && before.next() == Some(after)
         {
-            if totals.binding == *binding
-                && totals.dag_revision == before
-                && before.next() == Some(after)
-            {
-                totals.dag_revision = after;
-                totals.active = totals.active.and_then(|(revision, covered, active)| {
-                    if revision != before {
-                        return None;
-                    }
-                    let (covered, active) = match node {
-                        // An immutable append changes no active node record.
-                        None => (covered, active),
-                        Some(node) => match node.kind {
-                            agent_runtime_lcm::LcmNodeKind::Leaf => {
-                                if node.range.start.get() != covered as u64 {
-                                    return None;
-                                }
-                                let end = node.range.end.get().checked_add(1)?;
-                                (
-                                    usize::try_from(end).ok()?,
-                                    active.checked_add(
-                                        self.policy.sizer.summary_tokens(&node.summary),
-                                    )?,
-                                )
+            totals.dag_revision = after;
+            totals.active = totals.active.and_then(|(revision, covered, active)| {
+                if revision != before {
+                    return None;
+                }
+                let (covered, active) = match node {
+                    // An immutable append changes no active node record.
+                    None => (covered, active),
+                    Some(node) => match node.kind {
+                        agent_runtime_lcm::LcmNodeKind::Leaf => {
+                            if node.range.start.get() != covered as u64 {
+                                return None;
                             }
-                            // Children can carry different historical sizing
-                            // revisions. Recompute the active-node total after
-                            // condensation rather than subtracting their old
-                            // persisted count from a current measured total.
-                            agent_runtime_lcm::LcmNodeKind::Condensed => return None,
-                        },
-                    };
-                    Some((after, covered, active))
-                });
-            }
+                            let end = node.range.end.get().checked_add(1)?;
+                            (
+                                usize::try_from(end).ok()?,
+                                active
+                                    .checked_add(self.policy.sizer.summary_tokens(&node.summary))?,
+                            )
+                        }
+                        // Children can carry different historical sizing
+                        // revisions. Recompute the active-node total after
+                        // condensation rather than subtracting their old
+                        // persisted count from a current measured total.
+                        agent_runtime_lcm::LcmNodeKind::Condensed => return None,
+                    },
+                };
+                Some((after, covered, active))
+            });
         }
     }
 
@@ -281,14 +278,13 @@ impl LcmCoordinator {
         }
         if let Some(generation) = generation {
             let mut slots = self.accounting.lock().expect("LCM accounting poisoned");
-            if let Some(slot) = slots.get_mut(&binding.session) {
-                if slot
+            if let Some(slot) = slots.get_mut(&binding.session)
+                && slot
                     .generation
                     .upgrade()
                     .is_some_and(|current| Arc::ptr_eq(&current, &generation))
-                {
-                    slot.totals = Some(totals);
-                }
+            {
+                slot.totals = Some(totals);
             }
         }
         self.conversation_tokens

@@ -569,10 +569,9 @@ impl SecurityCheckSet {
             if matches!(
                 reg.mode,
                 SecurityCheckMode::Authoritative | SecurityCheckMode::RequiredConstraint
-            ) {
-                if let Some(policy_revision) = reg.check.policy_data_revision() {
-                    epoch = epoch.with_policy_data_revision(id.clone(), policy_revision);
-                }
+            ) && let Some(policy_revision) = reg.check.policy_data_revision()
+            {
+                epoch = epoch.with_policy_data_revision(id.clone(), policy_revision);
             }
         }
         epoch

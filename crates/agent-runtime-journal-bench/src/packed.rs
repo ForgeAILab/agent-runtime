@@ -993,10 +993,10 @@ fn preflight(
     let directory = directory(&state.conn, d, s)?;
     let mut touched = BTreeSet::new();
     for id in &write.release {
-        if let Some(&(pid, slot)) = state.locations.get(&(s.as_str().to_owned(), id.clone())) {
-            if directory.get(&pid).is_some_and(|bits| bit(bits, slot)) {
-                touched.insert(pid);
-            }
+        if let Some(&(pid, slot)) = state.locations.get(&(s.as_str().to_owned(), id.clone()))
+            && directory.get(&pid).is_some_and(|bits| bit(bits, slot))
+        {
+            touched.insert(pid);
         }
     }
     let cap = plan.max_units.min(COLLECTION_LIMITS.max_apply_units) as usize;
@@ -1418,10 +1418,10 @@ impl PackedSqliteJournalStorage {
                 {
                     return Err(conflict());
                 }
-                if let Some(&(pid, slot)) = locations.get(&(s.as_str().to_owned(), o.id.clone())) {
-                    if packs[&pid].objects[slot].bytes != o.bytes {
-                        return Err(conflict());
-                    }
+                if let Some(&(pid, slot)) = locations.get(&(s.as_str().to_owned(), o.id.clone()))
+                    && packs[&pid].objects[slot].bytes != o.bytes
+                {
+                    return Err(conflict());
                 }
             }
             let mut updates = Updates::new();
@@ -1576,14 +1576,13 @@ impl PackedSqliteJournalStorage {
                     .get(&(s.as_str().to_owned(), id.clone()))
                     .copied()
                     .or_else(|| admitted.get(id).copied());
-                if let Some((pid, slot)) = location {
-                    if let Some(bits) = directory.get_mut(&pid) {
-                        if bit(bits, slot) {
-                            set(bits, slot, false);
-                            put_bits(&tx, d, s, pid, bits)?;
-                            touched.insert(pid);
-                        }
-                    }
+                if let Some((pid, slot)) = location
+                    && let Some(bits) = directory.get_mut(&pid)
+                    && bit(bits, slot)
+                {
+                    set(bits, slot, false);
+                    put_bits(&tx, d, s, pid, bits)?;
+                    touched.insert(pid);
                 }
             }
             let retired = write.kind == JournalWriteKind::Collect

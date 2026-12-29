@@ -1032,10 +1032,10 @@ pub fn sanitize_tool_error_message(message: impl AsRef<str>) -> String {
         if let Some(end) = s[pos..].find(')') {
             s.replace_range(pos..pos + end + 1, "");
         }
-    } else if let Some(pos) = s.find(" [os error ") {
-        if let Some(end) = s[pos..].find(']') {
-            s.replace_range(pos..pos + end + 1, "");
-        }
+    } else if let Some(pos) = s.find(" [os error ")
+        && let Some(end) = s[pos..].find(']')
+    {
+        s.replace_range(pos..pos + end + 1, "");
     }
 
     let replacements = [

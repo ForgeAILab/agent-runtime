@@ -20,7 +20,9 @@ use agent_runtime_core::content::{
     InternalTurnInput, Message, Role, ToolCall, ToolResultBlock, UserInput,
 };
 use agent_runtime_core::error::RuntimeError;
-use agent_runtime_core::event::{LcmLifecycleKind, LcmLifecycleReason, RuntimeEvent, TurnFinish};
+#[cfg(feature = "lcm")]
+use agent_runtime_core::event::{LcmLifecycleKind, LcmLifecycleReason};
+use agent_runtime_core::event::{RuntimeEvent, TurnFinish};
 use agent_runtime_core::goal::{GoalCommand, GoalCommandResult, GoalProjection, GoalStatus};
 use agent_runtime_core::ids::{CacheOperationId, SessionId, TurnId};
 use agent_runtime_core::interaction::InteractionRequest;
@@ -35,10 +37,13 @@ use crate::cache::{
 };
 use crate::capability::ActivationEpoch;
 use crate::harness::{
-    ComponentDescriptor, ExpansionRequest, GoalComponent, HarnessEvent, IdleCompactionResult,
-    LCM_COMPONENT_ID, LcmCoordinator, LcmExpansion, LcmExpansionObservation,
+    ComponentDescriptor, GoalComponent, HarnessEvent, IdleCompactionResult,
     ProtectedSemanticSummary, SEMANTIC_SUMMARY_COMPONENT_ID, TurnCommitView,
     protected_semantic_summary_from_state,
+};
+#[cfg(feature = "lcm")]
+use crate::harness::{
+    ExpansionRequest, LCM_COMPONENT_ID, LcmCoordinator, LcmExpansion, LcmExpansionObservation,
 };
 use crate::ids::IdMinter;
 use crate::runtime::emitter::{CacheEventBatch, EventEmitter, RuntimeEventStream};
@@ -48,6 +53,7 @@ use crate::runtime::state::{SessionExecutionContext, SessionState};
 use crate::runtime::steer::SteerMailbox;
 
 mod cache;
+mod idle;
 mod lifecycle;
 mod recovery;
 mod turns;
@@ -115,6 +121,7 @@ pub struct SessionInner {
     pub(crate) resumed: bool,
     /// Startup interrupted this turn after re-authorizing changed abilities.
     pub(crate) interrupted_on_resume: Option<TurnId>,
+    #[cfg(feature = "lcm")]
     /// Volatile LCM timeline of an ephemeral session, released on drop.
     pub(crate) _ephemeral_lcm: Option<crate::harness::EphemeralLcmGuard>,
 }
@@ -217,6 +224,7 @@ pub enum InternalTurnAdmission {
     Shutdown,
 }
 
+#[cfg(feature = "lcm")]
 /// Outcome of one explicit idle LCM-compaction boundary.
 ///
 /// The accepted branch contains only redaction-safe lifecycle metadata and

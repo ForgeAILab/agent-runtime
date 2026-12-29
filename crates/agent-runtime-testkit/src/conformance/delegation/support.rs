@@ -333,7 +333,7 @@ impl SessionStore for FailNextParentSessionStore {
     }
 
     // `fetch_update` is deprecated on newer toolchains; its replacement is not
-    // available at the declared MSRV (1.86).
+    // available at the declared MSRV.
     #[allow(deprecated)]
     async fn save(&self, snapshot: &SessionSnapshot) -> Result<(), RuntimeError> {
         let should_fail = snapshot.id == self.parent

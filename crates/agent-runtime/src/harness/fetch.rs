@@ -963,12 +963,12 @@ impl HtmlConverter {
                 self.ensure_newlines(1);
             }
             "a" => {
-                if self.markdown_mode {
-                    if let Some(url) = self.current_link_url.take() {
-                        let text = std::mem::take(&mut self.current_link_text);
-                        let display_text = if text.trim().is_empty() { &url } else { &text };
-                        self.output.push_str(&format!("[{display_text}]({url})"));
-                    }
+                if self.markdown_mode
+                    && let Some(url) = self.current_link_url.take()
+                {
+                    let text = std::mem::take(&mut self.current_link_text);
+                    let display_text = if text.trim().is_empty() { &url } else { &text };
+                    self.output.push_str(&format!("[{display_text}]({url})"));
                 }
             }
             "strong" | "b" => {
@@ -1101,19 +1101,19 @@ fn decode_html_entity(entity: &str) -> String {
         "&ndash;" => "–".into(),
         _ if entity.starts_with("&#x") || entity.starts_with("&#X") => {
             let hex_str = &entity[3..entity.len().saturating_sub(1)];
-            if let Ok(cp) = u32::from_str_radix(hex_str, 16) {
-                if let Some(ch) = char::from_u32(cp) {
-                    return ch.to_string();
-                }
+            if let Ok(cp) = u32::from_str_radix(hex_str, 16)
+                && let Some(ch) = char::from_u32(cp)
+            {
+                return ch.to_string();
             }
             entity.to_string()
         }
         _ if entity.starts_with("&#") => {
             let dec_str = &entity[2..entity.len().saturating_sub(1)];
-            if let Ok(cp) = dec_str.parse::<u32>() {
-                if let Some(ch) = char::from_u32(cp) {
-                    return ch.to_string();
-                }
+            if let Ok(cp) = dec_str.parse::<u32>()
+                && let Some(ch) = char::from_u32(cp)
+            {
+                return ch.to_string();
             }
             entity.to_string()
         }

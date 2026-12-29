@@ -915,17 +915,17 @@ impl JournalWriterAssembler {
         value: &Value,
         previous: Option<(&Value, &JsonItemEncodingCache)>,
     ) -> Result<(JournalJsonItem, JsonItemEncodingCache, bool), RuntimeError> {
-        if let Some((prior, JsonItemEncodingCache::Reference(cache))) = previous {
-            if journal_json_identical(prior, value) {
-                self.register_witness(&cache.witness);
-                return Ok((
-                    JournalJsonItem::Reference {
-                        object: cache.root.clone(),
-                    },
-                    JsonItemEncodingCache::Reference(Arc::clone(cache)),
-                    true,
-                ));
-            }
+        if let Some((prior, JsonItemEncodingCache::Reference(cache))) = previous
+            && journal_json_identical(prior, value)
+        {
+            self.register_witness(&cache.witness);
+            return Ok((
+                JournalJsonItem::Reference {
+                    object: cache.root.clone(),
+                },
+                JsonItemEncodingCache::Reference(Arc::clone(cache)),
+                true,
+            ));
         }
         if !journal_json_can_inline(value)? {
             return self.json_item_cached(value, previous);
@@ -2126,10 +2126,10 @@ impl JsonWitness {
     {
         if let Some((cached_kind, ty, value)) =
             self.decoded.lock().map_err(|_| conflict())?.as_ref()
+            && *cached_kind == kind
+            && *ty == TypeId::of::<T>()
         {
-            if *cached_kind == kind && *ty == TypeId::of::<T>() {
-                return value.downcast_ref::<T>().cloned().ok_or_else(conflict);
-            }
+            return value.downcast_ref::<T>().cloned().ok_or_else(conflict);
         }
         let value = self.object.decode::<T>(kind)?;
         #[cfg(feature = "test-support")]

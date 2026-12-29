@@ -37,7 +37,7 @@ cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test --workspace --doc
-cargo build -p agent-runtime-core -p agent-runtime  # verify on the 1.86 toolchain
+cargo build -p agent-runtime-core -p agent-runtime  # verify on the 1.88 toolchain
 cargo deny check                                    # license + dependency ban
 ```
 
@@ -46,7 +46,7 @@ are compiled as tests.
 
 ## Toolchain and license
 
-- Minimum supported Rust version: **1.86**, edition **2024**. Do not use APIs
+- Minimum supported Rust version: **1.88**, edition **2024**. Do not use APIs
   that require a newer compiler.
 - The project is distributed under the **MIT** license. Transferred source keeps
   its upstream copyright notices; record every transfer in `PROVENANCE.md`.

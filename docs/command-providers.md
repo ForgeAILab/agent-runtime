@@ -103,7 +103,3 @@ this configuration at `claude`, `codex`, or another autonomous coding agent does
 not make that CLI a compatible model provider. Running Claude Code or Codex as an
 agent is a different contract -- `ExternalAgentBackend`, with first-party
 backends in `agent-runtime-agent-cli`; see [external-agents.md](external-agents.md).
-
-Smith should not reuse the reference `agent-runtime-cli` TOML parser: its
-layered configuration and trust model are already richer. This repository does
-not modify `../tui` or ship a vendor CLI adapter as part of the framework.

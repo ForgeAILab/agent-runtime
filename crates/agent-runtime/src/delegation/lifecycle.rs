@@ -771,10 +771,8 @@ impl DelegationCoordinator {
             entry.status.send_replace(previous_status.clone());
             uses
         };
-        if uses_shared_capacity {
-            if let Some(pool) = &self.inner.config.shared_capacity {
-                pool.release();
-            }
+        if uses_shared_capacity && let Some(pool) = &self.inner.config.shared_capacity {
+            pool.release();
         }
         // A binding save may already have succeeded before scheduling the
         // exact resume turn failed. Persist the dormant rollback as well as
@@ -971,10 +969,8 @@ impl DelegationCoordinator {
         let (runtime, handle) = match started {
             Ok(pair) => pair,
             Err(err) => {
-                if uses_shared_capacity {
-                    if let Some(pool) = &self.inner.config.shared_capacity {
-                        pool.release();
-                    }
+                if uses_shared_capacity && let Some(pool) = &self.inner.config.shared_capacity {
+                    pool.release();
                 }
                 release_retained_reservation(&self.inner);
                 return Err(err);

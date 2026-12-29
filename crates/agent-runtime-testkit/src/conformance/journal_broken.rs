@@ -119,13 +119,13 @@ impl Broken {
             }
         }
         for id in referenced {
-            if !supplied.contains(&id) {
-                if let Some((_, bytes)) = known.get(&id) {
-                    commit.objects.push(JournalObject {
-                        id,
-                        bytes: bytes.clone(),
-                    });
-                }
+            if !supplied.contains(&id)
+                && let Some((_, bytes)) = known.get(&id)
+            {
+                commit.objects.push(JournalObject {
+                    id,
+                    bytes: bytes.clone(),
+                });
             }
         }
         commit.digest = commit.input_digest().unwrap();
@@ -135,11 +135,11 @@ impl Broken {
         let known = self.objects.lock().unwrap().clone();
         let mut changed = false;
         for object in &mut commit.objects {
-            if let Some((_, bytes)) = known.get(&object.id) {
-                if bytes != &object.bytes {
-                    object.bytes = bytes.clone();
-                    changed = true;
-                }
+            if let Some((_, bytes)) = known.get(&object.id)
+                && bytes != &object.bytes
+            {
+                object.bytes = bytes.clone();
+                changed = true;
             }
         }
         if changed {

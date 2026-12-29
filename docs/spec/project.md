@@ -11,8 +11,7 @@
 ## Tech Stack
 
 - Language: Rust 2024 edition
-- Minimum supported Rust version: 1.86 for embeddable packages; the isolated
-  MCP client and MCP-enabled CLI declare 1.88 for the official protocol SDK
+- Minimum supported Rust version: 1.88
 - Async runtime: Tokio
 - Serialization: Serde with versioned JSON-compatible public contracts
 - Streaming: asynchronous typed event streams
@@ -42,14 +41,8 @@
   and convergence-guaranteed summarization. Store- and provider-neutral.
 - `agent-runtime`: the embeddable runtime — registry hub, capability routing,
   checkpointable direct turn machine, prepared tool execution, host
-  interaction, delegation, generic harness components including the LCM
+  interaction, delegation, generic harness components including the optional LCM
   coordinator, and the session facade
-- `agent-runtime-cli`: isolated reference command-line host for one
-  non-interactive turn, with explicit/versioned provider/model configuration,
-  trusted stdio MCP tool injection, secret-safe process input, stable
-  text/JSONL output, and a restrictive concrete provider HTTPS transport
-- `agent-runtime-obs`: optional event sinks and projections, never on the
-  execution path
 - `agent-runtime-testkit`: deterministic fake providers, clocks, event
   recorders, and reusable conformance suites
 

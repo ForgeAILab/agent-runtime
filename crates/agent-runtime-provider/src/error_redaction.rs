@@ -176,10 +176,10 @@ pub(crate) fn sanitize_with_message(
         _ => None,
     };
     let mut sanitized = with_reason(ProviderError::new(error.kind, message), reason, credentials);
-    if let Some(MetaValue::Int(status)) = error.metadata.get(HTTP_STATUS_KEY) {
-        if *status >= 0 {
-            sanitized.metadata.insert(HTTP_STATUS_KEY, *status);
-        }
+    if let Some(MetaValue::Int(status)) = error.metadata.get(HTTP_STATUS_KEY)
+        && *status >= 0
+    {
+        sanitized.metadata.insert(HTTP_STATUS_KEY, *status);
     }
     sanitized.retryable = error.retryable;
     sanitized.endpoint_reached = error.endpoint_reached;

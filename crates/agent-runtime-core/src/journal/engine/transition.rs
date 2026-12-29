@@ -652,10 +652,10 @@ impl Transition {
             .and_then(|session| session.current.as_ref())
             .map(|(root, _)| root.clone());
         let key = (record.session, record.pin);
-        if let Some(existing) = state.durable_pins.get(&key) {
-            if existing.blocks_retirement != blocks_retirement {
-                return Err(conflict());
-            }
+        if let Some(existing) = state.durable_pins.get(&key)
+            && existing.blocks_retirement != blocks_retirement
+        {
+            return Err(conflict());
         }
         state.advance_root_epoch()?;
         let existing = state.durable_pins.entry(key).or_insert_with(|| DurablePin {
@@ -1240,10 +1240,10 @@ impl Transition {
                 (Some(root.clone()), Some(head))
             }
         };
-        if let Some(expected) = request.expected_revision {
-            if selected_head.as_ref().map(|head| head.revision) != Some(expected) {
-                return Err(conflict());
-            }
+        if let Some(expected) = request.expected_revision
+            && selected_head.as_ref().map(|head| head.revision) != Some(expected)
+        {
+            return Err(conflict());
         }
 
         let reachable = match (root.as_ref(), validated) {
@@ -1394,11 +1394,11 @@ impl Transition {
             }
             Some((snapshot, candidate_roots, encoding))
         } else {
-            if let Some((snapshot, candidate_roots, encoding, _, indexed)) = prepared {
-                if candidate_roots == commit.batch.snapshot {
-                    dependencies = indexed;
-                    protected = Some((snapshot, encoding));
-                }
+            if let Some((snapshot, candidate_roots, encoding, _, indexed)) = prepared
+                && candidate_roots == commit.batch.snapshot
+            {
+                dependencies = indexed;
+                protected = Some((snapshot, encoding));
             }
             for object in commit.objects.iter().cloned() {
                 admitted.insert(object.id.clone());
@@ -1847,7 +1847,7 @@ pub(in crate::journal) fn injected_failure() -> RuntimeError {
 
 impl Transition {
     // `fetch_update` is deprecated on newer toolchains; its replacement is not
-    // available at the declared MSRV (1.86).
+    // available at the declared MSRV.
     #[allow(deprecated)]
     fn next_handle(&self) -> Result<u64, RuntimeError> {
         self.handles

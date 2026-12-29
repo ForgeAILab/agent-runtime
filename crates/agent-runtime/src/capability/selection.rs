@@ -272,8 +272,6 @@ fn conflict_with(
         return Some(id.clone());
     }
     for active in already_active {
-        // Written without a let-chain: those are not stable on the declared
-        // MSRV (1.86).
         let Some(entry) = view.get(active) else {
             continue;
         };

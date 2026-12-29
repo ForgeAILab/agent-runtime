@@ -227,10 +227,9 @@ impl DeltaCoalescer {
             .pending_text
             .as_ref()
             .is_some_and(|pending| self.due(pending.text.len(), pending.started_at, now))
+            && let Some(pending) = self.pending_text.take()
         {
-            if let Some(pending) = self.pending_text.take() {
-                out.push(CoalescedDelta::Text(pending.text));
-            }
+            out.push(CoalescedDelta::Text(pending.text));
         }
         match &mut self.pending_text {
             Some(pending) => pending.text.push_str(text),
@@ -249,10 +248,9 @@ impl DeltaCoalescer {
             .pending_text
             .as_ref()
             .is_some_and(|pending| pending.text.len() >= self.bytes_threshold)
+            && let Some(pending) = self.pending_text.take()
         {
-            if let Some(pending) = self.pending_text.take() {
-                out.push(CoalescedDelta::Text(pending.text));
-            }
+            out.push(CoalescedDelta::Text(pending.text));
         }
         out
     }
@@ -280,13 +278,11 @@ impl DeltaCoalescer {
         let must_flush = self.pending_reasoning.as_ref().is_some_and(|pending| {
             pending.redacted != redacted || self.due(pending.text.len(), pending.started_at, now)
         });
-        if must_flush {
-            if let Some(pending) = self.pending_reasoning.take() {
-                out.push(CoalescedDelta::Reasoning {
-                    text: pending.text,
-                    redacted: pending.redacted,
-                });
-            }
+        if must_flush && let Some(pending) = self.pending_reasoning.take() {
+            out.push(CoalescedDelta::Reasoning {
+                text: pending.text,
+                redacted: pending.redacted,
+            });
         }
         match &mut self.pending_reasoning {
             Some(pending) => pending.text.push_str(text),
@@ -302,13 +298,12 @@ impl DeltaCoalescer {
             .pending_reasoning
             .as_ref()
             .is_some_and(|pending| pending.text.len() >= self.bytes_threshold)
+            && let Some(pending) = self.pending_reasoning.take()
         {
-            if let Some(pending) = self.pending_reasoning.take() {
-                out.push(CoalescedDelta::Reasoning {
-                    text: pending.text,
-                    redacted: pending.redacted,
-                });
-            }
+            out.push(CoalescedDelta::Reasoning {
+                text: pending.text,
+                redacted: pending.redacted,
+            });
         }
         out
     }
@@ -338,18 +333,18 @@ impl DeltaCoalescer {
     /// cancellation) so pending text is never silently dropped.
     fn drain(&mut self) -> Vec<CoalescedDelta> {
         let mut out = Vec::new();
-        if let Some(pending) = self.pending_text.take() {
-            if !pending.text.is_empty() {
-                out.push(CoalescedDelta::Text(pending.text));
-            }
+        if let Some(pending) = self.pending_text.take()
+            && !pending.text.is_empty()
+        {
+            out.push(CoalescedDelta::Text(pending.text));
         }
-        if let Some(pending) = self.pending_reasoning.take() {
-            if !pending.text.is_empty() {
-                out.push(CoalescedDelta::Reasoning {
-                    text: pending.text,
-                    redacted: pending.redacted,
-                });
-            }
+        if let Some(pending) = self.pending_reasoning.take()
+            && !pending.text.is_empty()
+        {
+            out.push(CoalescedDelta::Reasoning {
+                text: pending.text,
+                redacted: pending.redacted,
+            });
         }
         out
     }
@@ -662,6 +657,7 @@ impl Driver {
             }
 
             let plan = &planned.plan;
+            #[cfg(feature = "lcm")]
             if let Some(lcm) = &self.history_lcm {
                 let overhead = lcm.observe_plan(emitter.session(), plan.budget_report());
                 if let Some(state) = execution
@@ -1480,16 +1476,15 @@ impl Driver {
                     if miss_observed {
                         evidence = evidence.with_kind(CacheEvidenceKind::Miss);
                     }
-                    if !miss_observed {
-                        if let Some(cause) =
+                    if !miss_observed
+                        && let Some(cause) =
                             correlated_refresh_cause(&cache_contract, read_tokens, write_tokens)
-                        {
-                            evidence = evidence.with_contract_refresh(
-                                &cache_contract,
-                                self.clock.now(),
-                                cause,
-                            );
-                        }
+                    {
+                        evidence = evidence.with_contract_refresh(
+                            &cache_contract,
+                            self.clock.now(),
+                            cause,
+                        );
                     }
                     // Do not promote an adapter-local malformed observation
                     // into canonical evidence or an event. Raw observation
@@ -1508,81 +1503,81 @@ impl Driver {
                 }
             }
 
-            if cache_expiry_supported {
-                if let Some(identity) =
+            if cache_expiry_supported
+                && let Some(identity) =
                     cache.and_then(|projection| projection.cache_identity.clone())
+            {
+                let evidence = CacheAvailabilityEvidence::cache_scoped_expiry(
+                    identity.clone(),
+                    Some(request_id.clone()),
+                    Some(attempt_id.clone()),
+                    None,
+                    u32::from(cache_observation.is_some()),
+                );
+                if self
+                    .cache
+                    .record_evidence(emitter.session(), evidence.clone())
+                    .is_ok()
                 {
-                    let evidence = CacheAvailabilityEvidence::cache_scoped_expiry(
-                        identity.clone(),
-                        Some(request_id.clone()),
-                        Some(attempt_id.clone()),
-                        None,
-                        u32::from(cache_observation.is_some()),
-                    );
-                    if self
-                        .cache
-                        .record_evidence(emitter.session(), evidence.clone())
-                        .is_ok()
-                    {
-                        emitter.emit(
-                            turn.clone(),
-                            RuntimeEvent::CacheAvailabilityEvidenceRecorded { evidence },
-                        );
-                        emitter.emit(
-                            turn.clone(),
-                            RuntimeEvent::CacheStateChanged {
-                                request: request_id.clone(),
-                                attempt: attempt_id.clone(),
-                                cache_plan: cache
-                                    .map(|projection| projection.cache_plan.clone())
-                                    .unwrap_or_else(|| Fingerprint::of_fields(["no-cache-plan"])),
-                                cache_identity: Some(identity),
-                                state: CacheState::Expired,
-                                expected_read_tokens: cache
-                                    .and_then(|projection| projection.expected_read_tokens),
-                                observed_read_tokens: cache_observation
-                                    .and_then(|observation| observation.0),
-                                observed_write_tokens: cache_observation
-                                    .and_then(|observation| observation.1),
-                                missed_tokens: None,
-                                confidence: cache
-                                    .map(|projection| projection.confidence)
-                                    .unwrap_or(EstimationConfidence::Estimated),
-                            },
-                        );
-                    }
-                }
-            }
-
-            if reached_cache_evidence_boundary && !cache_expiry_supported {
-                if let Some(projection) = cache {
-                    let (
-                        state,
-                        expected_read_tokens,
-                        observed_read_tokens,
-                        observed_write_tokens,
-                        missed_tokens,
-                    ) = resolve_cache_state(
-                        projection,
-                        cache_observation,
-                        cache_contract.evidence.stream,
+                    emitter.emit(
+                        turn.clone(),
+                        RuntimeEvent::CacheAvailabilityEvidenceRecorded { evidence },
                     );
                     emitter.emit(
                         turn.clone(),
                         RuntimeEvent::CacheStateChanged {
                             request: request_id.clone(),
                             attempt: attempt_id.clone(),
-                            cache_plan: projection.cache_plan.clone(),
-                            cache_identity: projection.cache_identity.clone(),
-                            state,
-                            expected_read_tokens,
-                            observed_read_tokens,
-                            observed_write_tokens,
-                            missed_tokens,
-                            confidence: projection.confidence,
+                            cache_plan: cache
+                                .map(|projection| projection.cache_plan.clone())
+                                .unwrap_or_else(|| Fingerprint::of_fields(["no-cache-plan"])),
+                            cache_identity: Some(identity),
+                            state: CacheState::Expired,
+                            expected_read_tokens: cache
+                                .and_then(|projection| projection.expected_read_tokens),
+                            observed_read_tokens: cache_observation
+                                .and_then(|observation| observation.0),
+                            observed_write_tokens: cache_observation
+                                .and_then(|observation| observation.1),
+                            missed_tokens: None,
+                            confidence: cache
+                                .map(|projection| projection.confidence)
+                                .unwrap_or(EstimationConfidence::Estimated),
                         },
                     );
                 }
+            }
+
+            if reached_cache_evidence_boundary
+                && !cache_expiry_supported
+                && let Some(projection) = cache
+            {
+                let (
+                    state,
+                    expected_read_tokens,
+                    observed_read_tokens,
+                    observed_write_tokens,
+                    missed_tokens,
+                ) = resolve_cache_state(
+                    projection,
+                    cache_observation,
+                    cache_contract.evidence.stream,
+                );
+                emitter.emit(
+                    turn.clone(),
+                    RuntimeEvent::CacheStateChanged {
+                        request: request_id.clone(),
+                        attempt: attempt_id.clone(),
+                        cache_plan: projection.cache_plan.clone(),
+                        cache_identity: projection.cache_identity.clone(),
+                        state,
+                        expected_read_tokens,
+                        observed_read_tokens,
+                        observed_write_tokens,
+                        missed_tokens,
+                        confidence: projection.confidence,
+                    },
+                );
             }
 
             if turn_cancel.is_cancelled() {
@@ -1676,22 +1671,21 @@ impl Driver {
                 };
                 if let (Some(delay), Some(remaining)) =
                     (wait_ms, startup.remaining(self.clock.as_ref()))
+                    && delay >= remaining
+                    && remaining_before_retry.is_none_or(|ms| remaining < ms)
                 {
-                    if delay >= remaining && remaining_before_retry.is_none_or(|ms| remaining < ms)
-                    {
-                        wait_ms = None;
-                        tokio::select! {
-                            biased;
-                            _ = turn_cancel.cancelled() => {}
-                            _ = wait_budget(retry_deadline.remaining_millis(self.clock.as_ref())) => {}
-                            _ = wait_budget(Some(remaining)) => { startup_timeout = true; }
-                        }
-                        if startup_timeout {
-                            perr = ProviderError::new(
-                                ProviderErrorKind::Timeout,
-                                "first-response timeout during retry backoff",
-                            );
-                        }
+                    wait_ms = None;
+                    tokio::select! {
+                        biased;
+                        _ = turn_cancel.cancelled() => {}
+                        _ = wait_budget(retry_deadline.remaining_millis(self.clock.as_ref())) => {}
+                        _ = wait_budget(Some(remaining)) => { startup_timeout = true; }
+                    }
+                    if startup_timeout {
+                        perr = ProviderError::new(
+                            ProviderErrorKind::Timeout,
+                            "first-response timeout during retry backoff",
+                        );
                     }
                 }
                 if startup_timeout {

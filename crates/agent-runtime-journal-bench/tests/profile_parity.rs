@@ -22,10 +22,9 @@ async fn journal_profile_default_feature_parity() {
                     let head = export.heads.values().next().unwrap();
                     (
                         *domain,
-                        format!(
-                            "{:x}",
-                            Sha256::digest(serde_json::to_vec(&head.snapshot).unwrap())
-                        ),
+                        agent_runtime::registry::hex_digest(&Sha256::digest(
+                            serde_json::to_vec(&head.snapshot).unwrap(),
+                        )),
                     )
                 })
                 .collect();

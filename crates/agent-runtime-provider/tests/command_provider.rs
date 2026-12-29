@@ -715,11 +715,11 @@ fn temporary_path(label: &str) -> PathBuf {
 
 async fn read_pid(path: &PathBuf) -> u32 {
     for _ in 0..40 {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(pid) = text.parse() {
-                let _ = std::fs::remove_file(path);
-                return pid;
-            }
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.parse()
+        {
+            let _ = std::fs::remove_file(path);
+            return pid;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }

@@ -236,13 +236,13 @@ impl ActivationPolicy for FailClosedPolicy {
                 reason: format!("{} is denied by host policy", descriptor.id()),
             });
         }
-        if let Some(expected) = &context.expected_revision {
-            if expected != descriptor.content_revision() {
-                return Err(ActivationError::RevisionMismatch {
-                    expected: expected.clone(),
-                    found: descriptor.content_revision().clone(),
-                });
-            }
+        if let Some(expected) = &context.expected_revision
+            && expected != descriptor.content_revision()
+        {
+            return Err(ActivationError::RevisionMismatch {
+                expected: expected.clone(),
+                found: descriptor.content_revision().clone(),
+            });
         }
         for conflict in descriptor.conflicts() {
             if context.active.contains(conflict) {

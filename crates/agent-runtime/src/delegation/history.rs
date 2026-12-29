@@ -104,8 +104,10 @@ impl DelegationCoordinator {
             let (next_event_sequence, pending_events, observations) =
                 handle.inner().emitter.presentation_snapshot();
             let history = handle.inner().execution.shared_history(
+                #[cfg(feature = "lcm")]
                 handle.id(),
                 state.history(),
+                #[cfg(feature = "lcm")]
                 handle.inner().shared.lcm.as_ref(),
             );
             return Ok(ChildHistorySubscription {

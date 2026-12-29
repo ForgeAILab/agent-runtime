@@ -564,10 +564,10 @@ impl LegacyTool for CountingTool {
     ) -> Result<ToolOutcome, RuntimeError> {
         self.calls.lock().unwrap().push(arguments.clone());
         self.entered.notify_one();
-        if let Some(release) = &self.release {
-            if arguments["wait"] != false {
-                release.notified().await;
-            }
+        if let Some(release) = &self.release
+            && arguments["wait"] != false
+        {
+            release.notified().await;
         }
         self.finished.notify_one();
         if arguments["fail"] == true {

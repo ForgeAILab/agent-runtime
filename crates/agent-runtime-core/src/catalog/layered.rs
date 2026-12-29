@@ -351,8 +351,6 @@ impl ModelCatalogSource for StaticSource {
     }
 
     fn lookup(&self, provider: &str, model: &ModelId) -> Option<ModelRecord> {
-        // Written without a let-chain: those are not stable on the declared
-        // MSRV (1.86).
         if self
             .provider
             .as_deref()

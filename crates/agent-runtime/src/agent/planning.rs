@@ -257,14 +257,14 @@ impl SentNoteLedger {
             if pending.position >= end {
                 // The same request again (a retry); its response is not in.
                 self.pending = Some(pending);
-            } else if let Some(message) = at(pending.position) {
-                if message.role == Role::Assistant {
-                    pending.response = Some(response_fingerprint(message));
-                    self.entries
-                        .retain(|entry| entry.position != pending.position);
-                    self.entries.push(pending);
-                    self.entries.sort_by_key(|entry| entry.position);
-                }
+            } else if let Some(message) = at(pending.position)
+                && message.role == Role::Assistant
+            {
+                pending.response = Some(response_fingerprint(message));
+                self.entries
+                    .retain(|entry| entry.position != pending.position);
+                self.entries.push(pending);
+                self.entries.sort_by_key(|entry| entry.position);
             }
         }
         self.entries.retain(|entry| {
@@ -744,13 +744,13 @@ impl RunPlanner {
             if fragment.position.lane != ContextLane::TailContext {
                 continue;
             }
-            if let Some((copy, content)) = latest.get(&fragment.id) {
-                if *content == fragment.content.fingerprint() {
-                    fragment.carried_by = Some(agent_runtime_context::fragment::Carrier {
-                        fragment: copy.clone(),
-                        content: content.clone(),
-                    });
-                }
+            if let Some((copy, content)) = latest.get(&fragment.id)
+                && *content == fragment.content.fingerprint()
+            {
+                fragment.carried_by = Some(agent_runtime_context::fragment::Carrier {
+                    fragment: copy.clone(),
+                    content: content.clone(),
+                });
             }
         }
         fragments.extend(placed);
@@ -1275,12 +1275,11 @@ impl RunPlanner {
                     match part {
                         ContentPart::ToolCall(call) if call.name == REGISTRY_CALL => {
                             envelope_ids.insert(call.id.clone());
-                            if let Some(raw) = call.arguments.as_str() {
-                                if let Ok(object @ serde_json::Value::Object(_)) =
+                            if let Some(raw) = call.arguments.as_str()
+                                && let Ok(object @ serde_json::Value::Object(_)) =
                                     serde_json::from_str(raw)
-                                {
-                                    call.arguments = object;
-                                }
+                            {
+                                call.arguments = object;
                             }
                         }
                         ContentPart::ToolResult(result) if envelope_ids.remove(&result.call_id) => {

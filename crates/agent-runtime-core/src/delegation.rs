@@ -134,26 +134,26 @@ impl ChildSpec {
                 "child spec deadline must be greater than zero",
             ));
         }
-        if let ToolViewScope::Named { names } = &self.tools {
-            if names.is_empty() {
-                return Err(RuntimeError::config(
-                    "child spec named tool scope must name at least one tool",
-                ));
-            }
+        if let ToolViewScope::Named { names } = &self.tools
+            && names.is_empty()
+        {
+            return Err(RuntimeError::config(
+                "child spec named tool scope must name at least one tool",
+            ));
         }
-        if let WorkspacePolicy::ExplicitDirectory { path } = &self.workspace {
-            if path.is_empty() {
-                return Err(RuntimeError::config(
-                    "child spec explicit workspace directory must not be empty",
-                ));
-            }
+        if let WorkspacePolicy::ExplicitDirectory { path } = &self.workspace
+            && path.is_empty()
+        {
+            return Err(RuntimeError::config(
+                "child spec explicit workspace directory must not be empty",
+            ));
         }
-        if let ChildModelSelection::Explicit { model, .. } = &self.model {
-            if model.as_str().is_empty() {
-                return Err(RuntimeError::config(
-                    "child spec explicit model must not be empty",
-                ));
-            }
+        if let ChildModelSelection::Explicit { model, .. } = &self.model
+            && model.as_str().is_empty()
+        {
+            return Err(RuntimeError::config(
+                "child spec explicit model must not be empty",
+            ));
         }
         Ok(())
     }

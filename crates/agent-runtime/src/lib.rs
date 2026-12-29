@@ -42,7 +42,7 @@
 //! # Composing through the facade
 //!
 //! An ordinary host needs only this one crate: [`registry`], [`ability`],
-//! [`provider`], [`context`], and [`lcm`] are re-exported below, and [`prelude`]
+//! [`provider`], [`context`], and (with the `lcm` feature) `lcm` are re-exported below, and [`prelude`]
 //! gathers the commonly used items from all of them plus [`hub`] and
 //! [`capability`]. For example, an ability catalog and a system prompt fold
 //! into the same versioned [`context::ContextFragment`]s an authoritative
@@ -125,6 +125,7 @@ pub use agent_runtime_context as context;
 ///
 /// Re-exported from [`agent_runtime_lcm`] so runtime hosts can compose LCM
 /// through the facade while standalone hosts can depend on the leaf package.
+#[cfg(feature = "lcm")]
 pub use agent_runtime_lcm as lcm;
 
 /// The unified ability catalog — the one registry mechanism plus the
@@ -139,12 +140,6 @@ pub use agent_runtime_ability as ability;
 /// Re-exported from the [`agent_runtime_provider`] crate so existing
 /// `agent_runtime::provider::*` paths keep resolving after the split.
 pub use agent_runtime_provider as provider;
-
-/// The observability facade — event sinks and fanout (enable the `obs` feature).
-///
-/// Re-exported from [`agent_runtime_obs`] for one-stop consumption.
-#[cfg(feature = "obs")]
-pub use agent_runtime_obs as obs;
 
 /// The most commonly used items across the registry, ability, context, hub,
 /// capability, and runtime surfaces — the coherent "one import" entry point
@@ -165,13 +160,14 @@ pub mod prelude {
     };
 
     // -- registry hub: the administrative facade over every typed domain -----
+    pub use crate::harness::{BeforeProviderPatch, QUESTIONNAIRE_TOOL_NAME, QuestionnaireTool};
+    #[cfg(feature = "lcm")]
     pub use crate::harness::{
-        BeforeProviderPatch, DefaultLcmSourceClassifier, ExpansionItem, ExpansionRequest,
-        LcmCoordinator, LcmCoordinatorPolicy, LcmExpansion, LcmExpansionCursor, LcmNodeId,
-        LcmReader, LcmSourceClassifier, LcmStore, LcmSummaryModel, LcmSummaryModelRequest,
+        DefaultLcmSourceClassifier, ExpansionItem, ExpansionRequest, LcmCoordinator,
+        LcmCoordinatorPolicy, LcmExpansion, LcmExpansionCursor, LcmNodeId, LcmReader,
+        LcmSourceClassifier, LcmStore, LcmSummaryModel, LcmSummaryModelRequest,
         LcmSummaryModelResponse, LcmTimelineBinding, LcmTimelineResolver, LcmView,
-        LcmViewAuthority, LcmWriter, QUESTIONNAIRE_TOOL_NAME, QuestionnaireTool,
-        StaticLcmTimelineResolver,
+        LcmViewAuthority, LcmWriter, StaticLcmTimelineResolver,
     };
     pub use crate::hub::{
         CapabilityPattern, RegistryHub, RegistryHubBuilder, ScopeInputs, ScopedRegistry,
@@ -206,10 +202,12 @@ pub mod prelude {
     pub use crate::provider::responses::{ResponsesConfig, ResponsesProvider};
     pub use crate::provider::retry::RetryPolicy;
     pub use crate::provider::transport::{ByteStream, HttpRequest, HttpTransport};
+    #[cfg(feature = "lcm")]
+    pub use crate::runtime::IdleCompactionAdmission;
     pub use crate::runtime::{
         CheckpointRecoveryPolicy, CurrentCacheIdentityLease, ForkLcm, ForkSeed, ForkSession,
-        GoalAdmissionGate, GoalController, GoalControllerConfig, IdleCompactionAdmission,
-        InjectedContent, InternalTurnAdmission, Runtime, RuntimeBuilder, RuntimeEventStream,
+        GoalAdmissionGate, GoalController, GoalControllerConfig, InjectedContent,
+        InternalTurnAdmission, Runtime, RuntimeBuilder, RuntimeEventStream,
         SemanticIdleCompactionAdmission, SessionHandle, StartSession, StartSessionMode, TurnHandle,
         UnresolvedInjections,
     };

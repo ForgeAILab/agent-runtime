@@ -379,12 +379,11 @@ impl ExternalTurnMachine {
                             }
                             result = &mut settlement => {
                                 if matches!(result, Ok(true)) { step = step.saturating_add(1); }
-                                if let Err(error) = result {
-                                    if error.kind != ErrorKind::Cancelled {
+                                if let Err(error) = result
+                                    && error.kind != ErrorKind::Cancelled {
                                         emitter.emit(turn.clone(), RuntimeEvent::Error { error });
                                         finish = Some(TurnFinish::Failed);
                                     }
-                                }
                                 break;
                             }
                             event = stream.next(), if finish.is_none() => {

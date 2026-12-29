@@ -119,26 +119,26 @@ impl CacheOperationFingerprint {
                 "cache operation fingerprint has an invalid identity digest",
             ));
         }
-        if let Some(request_digest) = &self.request_digest {
-            if request_digest.len() != 64 || !request_digest.bytes().all(is_lower_hex) {
-                return Err(RuntimeError::conflict(
-                    "cache operation fingerprint has an invalid request digest",
-                ));
-            }
+        if let Some(request_digest) = &self.request_digest
+            && (request_digest.len() != 64 || !request_digest.bytes().all(is_lower_hex))
+        {
+            return Err(RuntimeError::conflict(
+                "cache operation fingerprint has an invalid request digest",
+            ));
         }
-        if let Some(authority_digest) = &self.authority_digest {
-            if authority_digest.len() != 64 || !authority_digest.bytes().all(is_lower_hex) {
-                return Err(RuntimeError::conflict(
-                    "cache operation fingerprint has an invalid authority digest",
-                ));
-            }
+        if let Some(authority_digest) = &self.authority_digest
+            && (authority_digest.len() != 64 || !authority_digest.bytes().all(is_lower_hex))
+        {
+            return Err(RuntimeError::conflict(
+                "cache operation fingerprint has an invalid authority digest",
+            ));
         }
-        if let Some(checkpoint_digest) = &self.checkpoint_digest {
-            if checkpoint_digest.len() != 64 || !checkpoint_digest.bytes().all(is_lower_hex) {
-                return Err(RuntimeError::conflict(
-                    "cache operation fingerprint has an invalid checkpoint digest",
-                ));
-            }
+        if let Some(checkpoint_digest) = &self.checkpoint_digest
+            && (checkpoint_digest.len() != 64 || !checkpoint_digest.bytes().all(is_lower_hex))
+        {
+            return Err(RuntimeError::conflict(
+                "cache operation fingerprint has an invalid checkpoint digest",
+            ));
         }
         if self.resource_operation.is_some()
             != matches!(
@@ -164,7 +164,7 @@ pub(super) fn digest_protected_request(request: &ProviderRequest) -> Result<Stri
     hasher.update(b"agent-runtime.cache-request\0");
     hasher.update((encoded.len() as u64).to_le_bytes());
     hasher.update(encoded);
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(agent_runtime_registry::hex_digest(&hasher.finalize()))
 }
 
 pub(super) fn resource_purpose(operation: CacheResourceOperationKind) -> ProviderAttemptPurpose {
@@ -195,9 +195,33 @@ pub(super) fn checkpoint_operation_digest(fingerprint: &CacheOperationFingerprin
     hasher.update(b"agent-runtime.cache-checkpoint-operation\0");
     hasher.update((encoded.len() as u64).to_le_bytes());
     hasher.update(encoded);
-    format!("{:x}", hasher.finalize())
+    agent_runtime_registry::hex_digest(&hasher.finalize())
 }
 
 pub(super) fn is_lower_hex(byte: u8) -> bool {
     byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+}
+
+#[test]
+fn persisted_cache_digests_are_stable() {
+    use agent_runtime_core::provider::ModelId;
+
+    assert_eq!(
+        CacheAuthority::new("fixture").redacted_digest(),
+        "f6ac76ed3576b81d0ff8f48e8c30bc41ed3a663aea33c7082d002e5da329191f"
+    );
+    let request = ProviderRequest::new(ModelId::new("fixture"), vec![]);
+    assert_eq!(
+        digest_protected_request(&request).unwrap(),
+        "9713ab0e1899196c255bf00e7180e27ae0b477de9c6b68fbfea9597aa6d9ba40"
+    );
+    let operation = serde_json::from_value(serde_json::json!({
+        "identity_digest": "0123456789abcdef0123456789abcdef",
+        "purpose": "cache_keepalive"
+    }))
+    .unwrap();
+    assert_eq!(
+        checkpoint_operation_digest(&operation),
+        "fe65fd15f8ac4158a36817020d2002d9dd4200f34ea496a7e5e23dd5338d3748"
+    );
 }

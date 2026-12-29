@@ -8,11 +8,9 @@ members = [
     "crates/agent-runtime-provider",
     "crates/agent-runtime-context",
     "crates/agent-runtime-lcm",
-    "crates/agent-runtime-obs",
     "crates/agent-runtime",
     "crates/agent-runtime-mcp",
     "crates/agent-runtime-agent-cli",
-    "crates/agent-runtime-cli",
     "crates/agent-runtime-testkit",
     "crates/agent-runtime-journal-bench",
 ]
@@ -20,7 +18,7 @@ members = [
 [workspace.package]
 version = "0.18.0"
 edition = "2024"
-rust-version = "1.86"
+rust-version = "1.88"
 license = "MIT"
 authors = ["Agent Runtime contributors"]
 repository = "https://github.com/ForgeAILab/agent-runtime"
@@ -47,7 +45,7 @@ jsonschema = { version = "=0.28.3", default-features = false }
 # A caret requirement, not `=`: an exact pin here propagates to every embedding
 # host's lock file and forces their whole workspace onto one uuid patch release.
 uuid = { version = "1.19", features = ["v4"] }
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 # Internal workspace crates (path + version so a future tagged release resolves).
 agent-runtime-registry = { path = "crates/agent-runtime-registry", version = "0.18.0" }
@@ -57,11 +55,9 @@ agent-runtime-plugins = { path = "crates/agent-runtime-plugins", version = "0.18
 agent-runtime-provider = { path = "crates/agent-runtime-provider", version = "0.18.0" }
 agent-runtime-context = { path = "crates/agent-runtime-context", version = "0.18.0" }
 agent-runtime-lcm = { path = "crates/agent-runtime-lcm", version = "0.18.0" }
-agent-runtime-obs = { path = "crates/agent-runtime-obs", version = "0.18.0" }
 agent-runtime = { path = "crates/agent-runtime", version = "0.18.0" }
 agent-runtime-mcp = { path = "crates/agent-runtime-mcp", version = "0.18.0" }
 agent-runtime-agent-cli = { path = "crates/agent-runtime-agent-cli", version = "0.18.0" }
-agent-runtime-cli = { path = "crates/agent-runtime-cli", version = "0.18.0" }
 agent-runtime-testkit = { path = "crates/agent-runtime-testkit", version = "0.18.0" }
 
 # Clippy-as-error at the workspace level. CI additionally runs

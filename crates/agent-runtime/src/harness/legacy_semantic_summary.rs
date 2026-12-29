@@ -28,8 +28,6 @@ use super::semantic_summary_state::SemanticSummaryState;
 
 /// The only legacy protected-state schema accepted by this decoder.
 const LEGACY_SCHEMA_VERSION: u32 = 1;
-/// Stable extension namespace owned by the removed schema-v1 coordinator.
-pub(crate) const LEGACY_SEMANTIC_SUMMARY_COMPONENT_ID: &str = "harness.semantic_summary";
 /// The two purposes emitted by the old semantic-summary coordinator.
 const LEGACY_SUMMARY_PURPOSE: &str = "context.semantic_summary";
 const LEGACY_IDLE_COMPACTION_PURPOSE: &str = "cache_idle_compaction";

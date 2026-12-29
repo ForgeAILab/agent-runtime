@@ -556,32 +556,30 @@ impl SessionHandle {
             },
             None => None,
         };
-        if let Some(checkpoint) = prepared_retry_checkpoint.as_ref() {
-            if let TurnState::CacheOperationPrepared {
+        if let Some(checkpoint) = prepared_retry_checkpoint.as_ref()
+            && let TurnState::CacheOperationPrepared {
                 operation: checkpoint_operation,
             } = &checkpoint.state
-            {
-                if let Some(reason) = checkpoint_operation.preflight_rejection {
-                    let result = self.cache_result_from_checkpoint(
-                        checkpoint_operation,
-                        &CacheOperationResultCheckpoint {
-                            outcome: agent_runtime_core::event::CacheOperationOutcome::Rejected,
-                            state: self
-                                .inner
-                                .shared
-                                .cache
-                                .current_state(&self.inner.id, &checkpoint_operation.identity),
-                            evidence: None,
-                            metrics: BTreeMap::new(),
-                            rejection_reason: Some(reason),
-                            terminal_reason: None,
-                        },
-                    );
-                    self.repair_cache_checkpoint_result(&result).await?;
-                    self.persist_locked().await?;
-                    return Ok(result);
-                }
-            }
+            && let Some(reason) = checkpoint_operation.preflight_rejection
+        {
+            let result = self.cache_result_from_checkpoint(
+                checkpoint_operation,
+                &CacheOperationResultCheckpoint {
+                    outcome: agent_runtime_core::event::CacheOperationOutcome::Rejected,
+                    state: self
+                        .inner
+                        .shared
+                        .cache
+                        .current_state(&self.inner.id, &checkpoint_operation.identity),
+                    evidence: None,
+                    metrics: BTreeMap::new(),
+                    rejection_reason: Some(reason),
+                    terminal_reason: None,
+                },
+            );
+            self.repair_cache_checkpoint_result(&result).await?;
+            self.persist_locked().await?;
+            return Ok(result);
         }
         if reserved_existing
             && prepared_retry_checkpoint.is_none()
@@ -1035,32 +1033,30 @@ impl SessionHandle {
             },
             None => None,
         };
-        if let Some(checkpoint) = prepared_retry_checkpoint.as_ref() {
-            if let TurnState::CacheOperationPrepared {
+        if let Some(checkpoint) = prepared_retry_checkpoint.as_ref()
+            && let TurnState::CacheOperationPrepared {
                 operation: checkpoint_operation,
             } = &checkpoint.state
-            {
-                if let Some(reason) = checkpoint_operation.preflight_rejection {
-                    let result = self.cache_result_from_checkpoint(
-                        checkpoint_operation,
-                        &CacheOperationResultCheckpoint {
-                            outcome: agent_runtime_core::event::CacheOperationOutcome::Rejected,
-                            state: self
-                                .inner
-                                .shared
-                                .cache
-                                .current_state(&self.inner.id, &checkpoint_operation.identity),
-                            evidence: None,
-                            metrics: BTreeMap::new(),
-                            rejection_reason: Some(reason),
-                            terminal_reason: None,
-                        },
-                    );
-                    self.repair_cache_checkpoint_result(&result).await?;
-                    self.persist_locked().await?;
-                    return Ok(result);
-                }
-            }
+            && let Some(reason) = checkpoint_operation.preflight_rejection
+        {
+            let result = self.cache_result_from_checkpoint(
+                checkpoint_operation,
+                &CacheOperationResultCheckpoint {
+                    outcome: agent_runtime_core::event::CacheOperationOutcome::Rejected,
+                    state: self
+                        .inner
+                        .shared
+                        .cache
+                        .current_state(&self.inner.id, &checkpoint_operation.identity),
+                    evidence: None,
+                    metrics: BTreeMap::new(),
+                    rejection_reason: Some(reason),
+                    terminal_reason: None,
+                },
+            );
+            self.repair_cache_checkpoint_result(&result).await?;
+            self.persist_locked().await?;
+            return Ok(result);
         }
         if reserved_existing
             && prepared_retry_checkpoint.is_none()

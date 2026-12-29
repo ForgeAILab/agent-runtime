@@ -302,27 +302,25 @@ impl TurnMachine {
         deadline: Deadline,
     ) -> Result<(), RuntimeError> {
         let mut interactions = self.materialize_interaction_requests(&mut prepared_batch, deadline);
-        if self.execution.interaction_disposition == InteractionDisposition::ReturnToParent {
-            if let Some(interaction_index) = interactions
+        if self.execution.interaction_disposition == InteractionDisposition::ReturnToParent
+            && let Some(interaction_index) = interactions
                 .iter()
                 .enumerate()
                 .find_map(|(index, request)| request.as_ref().map(|_| index))
+        {
+            for (index, interaction) in interactions
+                .iter_mut()
+                .enumerate()
+                .skip(interaction_index.saturating_add(1))
             {
-                for (index, interaction) in interactions
-                    .iter_mut()
-                    .enumerate()
-                    .skip(interaction_index.saturating_add(1))
-                {
-                    prepared_batch.ready[index] = None;
-                    prepared_batch.effects[index] =
-                        agent_runtime_core::tool::ToolEffects::default();
-                    *interaction = None;
-                    prepared_batch.results[index] = Some(crate::tool::executor::error_block(
-                        &prepared_batch.calls[index],
-                        "tool call skipped because an earlier delegated interaction requires parent input",
-                        self.driver.config.output_limit,
-                    ));
-                }
+                prepared_batch.ready[index] = None;
+                prepared_batch.effects[index] = agent_runtime_core::tool::ToolEffects::default();
+                *interaction = None;
+                prepared_batch.results[index] = Some(crate::tool::executor::error_block(
+                    &prepared_batch.calls[index],
+                    "tool call skipped because an earlier delegated interaction requires parent input",
+                    self.driver.config.output_limit,
+                ));
             }
         }
         let slots = prepared_batch.checkpoint_slots()?;

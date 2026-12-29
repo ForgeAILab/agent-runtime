@@ -6,6 +6,8 @@ mod active_turn_steering;
 mod cache_admission;
 #[path = "integration/cache_evidence.rs"]
 mod cache_evidence;
+#[path = "integration/context_observer.rs"]
+mod context_observer;
 #[path = "integration/context_window_resume.rs"]
 mod context_window_resume;
 #[path = "integration/delta_coalescing.rs"]
@@ -24,18 +26,20 @@ mod intra_turn_compaction;
 mod invalid_tool_arguments;
 #[path = "integration/late_abilities.rs"]
 mod late_abilities;
+#[cfg(feature = "lcm")]
 #[path = "integration/lcm_expansion.rs"]
 mod lcm_expansion;
+#[cfg(feature = "lcm")]
 #[path = "integration/lcm_failed_turn_recovery.rs"]
 mod lcm_failed_turn_recovery;
+#[cfg(feature = "lcm")]
 #[path = "integration/lcm_legacy_resume_integration.rs"]
 mod lcm_legacy_resume_integration;
+#[cfg(feature = "lcm")]
 #[path = "integration/lcm_unsigned_reasoning.rs"]
 mod lcm_unsigned_reasoning;
 #[path = "integration/local_tool_actions.rs"]
 mod local_tool_actions;
-#[path = "integration/obs_context_integration.rs"]
-mod obs_context_integration;
 #[path = "integration/offline_wait.rs"]
 mod offline_wait;
 #[path = "integration/parallel_tool_execution.rs"]

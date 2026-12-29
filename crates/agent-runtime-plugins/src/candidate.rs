@@ -160,7 +160,7 @@ impl Candidate {
                 requirements: parsed.requirements,
                 warnings,
                 references: files.keys().cloned().collect(),
-                sha256: format!("{:x}", hash.finalize()),
+                sha256: agent_runtime_registry::hex_digest(&hash.finalize()),
             },
             markdown,
             files,

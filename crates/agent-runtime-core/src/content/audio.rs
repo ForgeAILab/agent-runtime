@@ -69,7 +69,10 @@ mod tests {
         let debug = format!("{clip:?}");
         assert!(!debug.contains("c2VjcmV0") && !debug.contains("speech"));
         let text = clip.text_or_audio().unwrap();
-        assert!(text.contains("60s") && text.contains("speech") && !text.contains("c2VjcmV0"));
+        assert_eq!(
+            text,
+            "[audio 0e236c1a: 60s not included in this request]\nTranscript: speech"
+        );
         let outcome = ToolOutcome {
             value: json!(null),
             content: vec![clip.clone()].into(),

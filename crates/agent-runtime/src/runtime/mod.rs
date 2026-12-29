@@ -37,8 +37,10 @@ pub use fork::{ForkLcm, ForkSeed, ForkSession};
 pub use goal::{GoalAdmissionGate, GoalController, GoalControllerConfig};
 pub use inject::{InjectedContent, UnresolvedInjections};
 pub use manifests::MANIFEST_BOUNDARY_NAMESPACE;
+#[cfg(feature = "lcm")]
+pub use session::IdleCompactionAdmission;
 pub use session::{
-    CurrentCacheIdentityLease, IdleCompactionAdmission, InternalTurnAdmission,
-    SemanticIdleCompactionAdmission, SessionHandle, TurnHandle,
+    CurrentCacheIdentityLease, InternalTurnAdmission, SemanticIdleCompactionAdmission,
+    SessionHandle, TurnHandle,
 };
 pub use state::{SessionExecutionContext, SessionState};

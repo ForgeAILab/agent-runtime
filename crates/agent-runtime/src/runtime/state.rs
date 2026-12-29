@@ -187,15 +187,16 @@ impl SessionExecutionContext {
 
     pub(crate) fn shared_history(
         &self,
-        session: &SessionId,
+        #[cfg(feature = "lcm")] session: &SessionId,
         history: &[Message],
-        lcm: Option<&Arc<crate::harness::LcmCoordinator>>,
+        #[cfg(feature = "lcm")] lcm: Option<&Arc<crate::harness::LcmCoordinator>>,
     ) -> Arc<[Message]> {
         let mut generations = self
             .history_generations
             .lock()
             .expect("history generations poisoned");
         let generation = generations.capture(history);
+        #[cfg(feature = "lcm")]
         if let Some(lcm) = lcm {
             lcm.register_history(session, &generation);
             generations.register_cleanup(session, lcm);
@@ -388,10 +389,8 @@ impl SessionExecutionContext {
                 abilities.persisted_state(),
             );
         }
-        if include_previous {
-            if let Some(cache) = self.planner.persisted_previous_cache() {
-                state.insert(PREVIOUS_CACHE_STATE_NAMESPACE.to_owned(), cache);
-            }
+        if include_previous && let Some(cache) = self.planner.persisted_previous_cache() {
+            state.insert(PREVIOUS_CACHE_STATE_NAMESPACE.to_owned(), cache);
         }
         // The live ledger replaces whatever record the session was opened
         // with; an empty ledger leaves none.

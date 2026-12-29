@@ -403,15 +403,15 @@ impl LcmWriter for InMemoryLcmStore {
             if entry.timeline_id != self.timeline_id {
                 return Err(LcmError::CrossTimeline);
             }
-            if let Some(existing_sequence) = state.entry_ids.get(&entry.id) {
-                if state.entries.get(existing_sequence) != Some(entry) {
-                    return Err(LcmError::EntryConflict);
-                }
+            if let Some(existing_sequence) = state.entry_ids.get(&entry.id)
+                && state.entries.get(existing_sequence) != Some(entry)
+            {
+                return Err(LcmError::EntryConflict);
             }
-            if let Some(existing) = state.entries.get(&entry.sequence) {
-                if existing != entry {
-                    return Err(LcmError::EntryConflict);
-                }
+            if let Some(existing) = state.entries.get(&entry.sequence)
+                && existing != entry
+            {
+                return Err(LcmError::EntryConflict);
             }
             let Some(sequence) = expected else {
                 return Err(LcmError::Invalid {

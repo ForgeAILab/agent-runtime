@@ -75,21 +75,19 @@ impl Drop for EphemeralLcmGuard {
         if let Ok(mut stores) = self.stores.lock() {
             stores.remove(&self.timeline);
         }
-        if let Ok(mut bindings) = self.bindings.lock() {
-            if bindings
+        if let Ok(mut bindings) = self.bindings.lock()
+            && bindings
                 .get(&self.session)
                 .is_some_and(|binding| binding.timeline == self.timeline)
-            {
-                bindings.remove(&self.session);
-            }
+        {
+            bindings.remove(&self.session);
         }
-        if let Ok(mut claims) = self.claims.lock() {
-            if claims
+        if let Ok(mut claims) = self.claims.lock()
+            && claims
                 .get(&self.session)
                 .is_some_and(|(timeline, _)| *timeline == self.timeline)
-            {
-                claims.remove(&self.session);
-            }
+        {
+            claims.remove(&self.session);
         }
     }
 }

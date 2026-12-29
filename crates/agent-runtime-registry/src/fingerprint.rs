@@ -24,6 +24,17 @@ const OFFSET_BASIS: u128 = 0x6c62272e07bb014262b821756295c58d;
 /// The FNV-1a 128-bit prime.
 const PRIME: u128 = 0x0000000001000000000000000000013b;
 
+/// Encodes digest bytes as lowercase hex, retaining leading zeroes.
+pub fn hex_digest(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(2 * digest.len());
+    for byte in digest {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
 /// A stable 128-bit content fingerprint, rendered as 32 lowercase hex chars.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

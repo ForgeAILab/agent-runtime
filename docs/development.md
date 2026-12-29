@@ -113,6 +113,8 @@ and same-timeline unauthorized-view isolation. `agent-runtime-lcm` has no
 default production database; its volatile in-memory store backs ephemeral
 sessions and the conformance suite, and is not a persistence backend.
 
+To use `RuntimeBuilder::lcm`, enable the `lcm` feature on `agent-runtime`.
+`provider-summary` includes it. Neither is needed for flat semantic summaries.
 Runtime hosts should provide a durable `SessionStore` whenever LCM is
 configured: idle compaction deliberately refuses admission without it because
 the staged model response must cross a protected persistence boundary before
@@ -641,8 +643,8 @@ cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test -p agent-runtime-provider --features command-provider --test command_provider
-cargo build -p agent-runtime-core -p agent-runtime   # MSRV 1.86 build
-cargo +1.88.0 build -p agent-runtime-mcp -p agent-runtime-cli
+cargo test -p agent-runtime --locked -- --test-threads=4
+cargo +1.88.0 build --locked -p agent-runtime
 cargo deny check
 ```
 
@@ -710,17 +712,10 @@ cargo test -p agent-runtime manifest_tests
 # LCM package and shared-store conformance unit suites.
 cargo test -p agent-runtime-testkit --lib lcm
 
-# All production packages on the declared minimum compiler.
-cargo +1.86.0 build \
-  -p agent-runtime-registry -p agent-runtime-core -p agent-runtime-ability \
-  -p agent-runtime-provider -p agent-runtime-context -p agent-runtime-lcm \
-  -p agent-runtime-obs -p agent-runtime --all-features
-
-# The command-provider feature remains on the embeddable Rust 1.86 lane.
-cargo +1.86.0 test -p agent-runtime-provider --features command-provider
-
-# The official MCP SDK sets the package-specific floor for these leaf hosts.
-cargo +1.88.0 build -p agent-runtime-mcp -p agent-runtime-cli --all-features
+# Both the minimal facade and the full workspace on the declared minimum.
+cargo +1.88.0 build --locked -p agent-runtime
+cargo +1.88.0 build --locked --workspace --all-features
+cargo +1.88.0 test -p agent-runtime-provider --features command-provider -- --test-threads=4
 ```
 
 The current event schema is v15. Golden fixtures cover the retained v5-v11 and

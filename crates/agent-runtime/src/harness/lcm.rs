@@ -62,8 +62,7 @@ pub(crate) use ephemeral::EphemeralLcmGuard;
 
 /// Protected LCM state wire version.
 pub const LCM_STATE_SCHEMA_VERSION: u32 = 1;
-/// Stable runtime component identity and state namespace.
-pub const LCM_COMPONENT_ID: &str = "harness.lcm";
+use super::{LCM_COMPONENT_ID, LcmRecoveryPolicy};
 /// Stable purpose used for separately attributed LCM model work.
 pub use agent_runtime_lcm::LCM_SUMMARY_PURPOSE;
 /// Stable purpose used for explicit idle-boundary LCM work.
@@ -157,18 +156,6 @@ impl LcmTimelineBinding {
         }
         Ok(())
     }
-}
-
-/// Explicit host recovery choice; absence fails closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LcmRecoveryPolicy {
-    /// Retain canonical source identity and project the existing summaries.
-    Adopt,
-    /// Replace the timeline and carry its projected summary.
-    Fork,
-    /// Logically retire the old binding and start an empty replacement.
-    Retire,
 }
 
 pub(crate) struct LcmSessionInitialization {
@@ -1209,13 +1196,12 @@ impl LcmCoordinator {
             &self.policy.pressure,
             self.summarizer.policy().expected_reclaim_tokens(),
         );
-        if let LcmPressureDecision::Hard { max_rounds, .. } = &mut decision {
-            if self.policy.pressure.max_rounds == 0
-                && state.hard_rounds > 0
-                && state.hard_round_limit > 0
-            {
-                *max_rounds = state.hard_round_limit;
-            }
+        if let LcmPressureDecision::Hard { max_rounds, .. } = &mut decision
+            && self.policy.pressure.max_rounds == 0
+            && state.hard_rounds > 0
+            && state.hard_round_limit > 0
+        {
+            *max_rounds = state.hard_round_limit;
         }
         decision
     }
@@ -2073,10 +2059,10 @@ impl LcmCoordinator {
             .await
             .map_err(map_lcm_error)?;
         let result = self.store.append(&view, request).await;
-        if let Ok(committed) = &result {
-            if !committed.already_committed {
-                self.accounting_commit(binding, before, committed.revision, None);
-            }
+        if let Ok(committed) = &result
+            && !committed.already_committed
+        {
+            self.accounting_commit(binding, before, committed.revision, None);
         }
         Ok(result.map(|_: AppendResult| ()))
     }
@@ -3067,100 +3053,100 @@ impl LcmCoordinator {
         let mut report = CompactionReport::default();
         let mut leaf_error = None;
         'leaf: {
-            if let Some(plan) = self.plan_canonical_leaf(&raw_entries, history_len, !idle)? {
-                if plan.eligible_for_model {
-                    let operation_id = Self::operation_id("leaf", &plan.operation_fingerprint);
-                    // Admission is recorded before any model attempt. The
-                    // operation fingerprint and source metadata come from the
-                    // deterministic plan, so a failed attempt cannot make the
-                    // operation appear to have been admitted after the fact.
-                    report.events.push(self.operation_event(
-                        binding,
-                        &operation_id,
-                        &plan.operation_fingerprint,
-                        plan.range,
-                        &plan.source_fingerprint,
-                        &plan.classification,
-                        plan.source_tokens,
-                    )?);
-                    // Capture the CAS predecessor before invoking the model. A
-                    // response checkpoint must bind the eventual mutation to the
-                    // exact DAG revision it summarized.
-                    let expected_revision = self
-                        .store
-                        .current_revision(&view)
-                        .await
-                        .map_err(map_lcm_error)?;
-                    let outcome = match self
-                        .summarizer
-                        .summarize(
-                            &plan.entries,
-                            plan.operation_fingerprint.clone(),
-                            self.policy.sizer.as_ref(),
-                            purpose,
-                        )
-                        .await
-                        .map_err(map_summary_error)
+            if let Some(plan) = self.plan_canonical_leaf(&raw_entries, history_len, !idle)?
+                && plan.eligible_for_model
+            {
+                let operation_id = Self::operation_id("leaf", &plan.operation_fingerprint);
+                // Admission is recorded before any model attempt. The
+                // operation fingerprint and source metadata come from the
+                // deterministic plan, so a failed attempt cannot make the
+                // operation appear to have been admitted after the fact.
+                report.events.push(self.operation_event(
+                    binding,
+                    &operation_id,
+                    &plan.operation_fingerprint,
+                    plan.range,
+                    &plan.source_fingerprint,
+                    &plan.classification,
+                    plan.source_tokens,
+                )?);
+                // Capture the CAS predecessor before invoking the model. A
+                // response checkpoint must bind the eventual mutation to the
+                // exact DAG revision it summarized.
+                let expected_revision = self
+                    .store
+                    .current_revision(&view)
+                    .await
+                    .map_err(map_lcm_error)?;
+                let outcome = match self
+                    .summarizer
+                    .summarize(
+                        &plan.entries,
+                        plan.operation_fingerprint.clone(),
+                        self.policy.sizer.as_ref(),
+                        purpose,
+                    )
+                    .await
+                    .map_err(map_summary_error)
+                {
+                    Ok(outcome) => outcome,
+                    Err(error)
+                        if condensation_mode == CondensationMode::Pressure
+                            && is_cannot_fit(&error) =>
                     {
-                        Ok(outcome) => outcome,
-                        Err(error)
-                            if condensation_mode == CondensationMode::Pressure
-                                && is_cannot_fit(&error) =>
-                        {
-                            // Exhaust leaf escalation first. A tiny retained source
-                            // may not shrink even though active summaries can.
-                            leaf_error = Some(error);
-                            break 'leaf;
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    let guarded_classification = self
-                        .validate_summary_body(
-                            &outcome.classification,
-                            &outcome.text,
-                            Some((outcome.input_tokens, outcome.output_tokens)),
-                        )
-                        .await?;
-                    report
-                        .events
-                        .extend(self.summary_events(binding, &outcome)?);
-                    let mut commit = LeafCommit {
-                        expected_revision,
-                        operation_id,
-                        node_id: LcmNodeId::new(format!(
-                            "leaf:{}:{}",
-                            binding.timeline, outcome.source_fingerprint
-                        )),
-                        range: outcome.source_range,
-                        entry_ids: plan.entries.iter().map(|entry| entry.id.clone()).collect(),
-                        source_fingerprint: outcome.source_fingerprint.clone(),
-                        summary: outcome.text.clone(),
-                        token_count: outcome.token_count,
-                        source_token_count: plan.source_tokens,
-                        policy_revision: self.policy.pressure.revision.clone(),
-                        algorithm_revision: self.policy.algorithm_revision.clone(),
-                        sizer_revision: self.policy.sizer.revision(),
-                        provenance: outcome.provenance.clone(),
-                        classification: guarded_classification,
-                        operation_fingerprint: None,
-                    };
-                    let operation_fingerprint =
-                        commit.computed_operation_fingerprint(&binding.timeline);
-                    commit.operation_fingerprint = Some(operation_fingerprint);
-                    report.pending_summary = Some(LcmPendingSummary::Leaf {
-                        timeline_id: binding.timeline.clone(),
-                        model_id: self.model.id().to_owned(),
-                        model_revision: self.model.revision().clone(),
-                        summary_policy_revision: self.summarizer.policy().policy_revision.clone(),
-                        classifier_revision: self.classifier.revision(),
-                        plan_operation_fingerprint: plan.operation_fingerprint.clone(),
-                        commit,
-                    });
-                    if let Some(record) = Self::usage_record(&outcome, purpose, idle) {
-                        report.usage.push(record);
+                        // Exhaust leaf escalation first. A tiny retained source
+                        // may not shrink even though active summaries can.
+                        leaf_error = Some(error);
+                        break 'leaf;
                     }
-                    return Ok(report);
+                    Err(error) => return Err(error),
+                };
+                let guarded_classification = self
+                    .validate_summary_body(
+                        &outcome.classification,
+                        &outcome.text,
+                        Some((outcome.input_tokens, outcome.output_tokens)),
+                    )
+                    .await?;
+                report
+                    .events
+                    .extend(self.summary_events(binding, &outcome)?);
+                let mut commit = LeafCommit {
+                    expected_revision,
+                    operation_id,
+                    node_id: LcmNodeId::new(format!(
+                        "leaf:{}:{}",
+                        binding.timeline, outcome.source_fingerprint
+                    )),
+                    range: outcome.source_range,
+                    entry_ids: plan.entries.iter().map(|entry| entry.id.clone()).collect(),
+                    source_fingerprint: outcome.source_fingerprint.clone(),
+                    summary: outcome.text.clone(),
+                    token_count: outcome.token_count,
+                    source_token_count: plan.source_tokens,
+                    policy_revision: self.policy.pressure.revision.clone(),
+                    algorithm_revision: self.policy.algorithm_revision.clone(),
+                    sizer_revision: self.policy.sizer.revision(),
+                    provenance: outcome.provenance.clone(),
+                    classification: guarded_classification,
+                    operation_fingerprint: None,
+                };
+                let operation_fingerprint =
+                    commit.computed_operation_fingerprint(&binding.timeline);
+                commit.operation_fingerprint = Some(operation_fingerprint);
+                report.pending_summary = Some(LcmPendingSummary::Leaf {
+                    timeline_id: binding.timeline.clone(),
+                    model_id: self.model.id().to_owned(),
+                    model_revision: self.model.revision().clone(),
+                    summary_policy_revision: self.summarizer.policy().policy_revision.clone(),
+                    classifier_revision: self.classifier.revision(),
+                    plan_operation_fingerprint: plan.operation_fingerprint.clone(),
+                    commit,
+                });
+                if let Some(record) = Self::usage_record(&outcome, purpose, idle) {
+                    report.usage.push(record);
                 }
+                return Ok(report);
             }
         }
 
@@ -3176,10 +3162,10 @@ impl LcmCoordinator {
         )
         .map_err(map_lcm_error)?
         {
-            if let Some(error) = &leaf_error {
-                if let Some(record) = Self::failed_summary_usage(error, purpose, idle) {
-                    report.usage.push(record);
-                }
+            if let Some(error) = &leaf_error
+                && let Some(record) = Self::failed_summary_usage(error, purpose, idle)
+            {
+                report.usage.push(record);
             }
             let by_id = active_nodes
                 .iter()

@@ -25,16 +25,10 @@ types.
 | `agent-runtime-provider` | Provider mechanism: injectable HTTP transport and opt-in policy-explicit reqwest transport, SSE normalization, configurable OpenAI-compatible, native Responses, and native Gemini Interactions adapters, a deterministic fake, the attempt-recording retry/backoff classifier, and an opt-in process-bounded command-provider framework for consumer-owned model CLI codecs. |
 | `agent-runtime-context` | The authoritative context engine: versioned and positioned `ContextFragment`s (including composable system-prompt sections), complete token accounting (`RequestSizer`/`CharRatioSizer`), deterministic structural compaction, and cache-aware planning through `ContextPlanner`. Deterministic and network-free. |
 | `agent-runtime-lcm` | Lossless Context Memory: immutable logical timelines, transactional hierarchical summary DAGs, deterministic tool-safe compaction planning, convergence-guaranteed summarization, and bounded expansion. Store- and provider-neutral. |
-| `agent-runtime-obs` | Observability facade over the event envelope: an async `EventSink`, `FanoutSink`, a `SinkObserver` bridge, an event-stream pump, an `ObsRow` SQL projection, and feature-gated CLI/file/SQLite sinks. |
-| `agent-runtime` | The embeddable runtime: session-scoped registry views and activation epochs, the checkpointable direct turn machine, prepared tool execution, host interaction, delegation, and reusable harness components for todos, memory, artifacts, and LCM. Re-exports `registry`, `ability`, `provider`, `context`, and `lcm`, and `obs` behind an opt-in feature. |
-| `agent-runtime-cli` | An isolated reference host and `agent-runtime` binary for one non-interactive turn with explicit/versioned configuration, trusted stdio MCP tool injection, text or JSONL streaming, restrictive provider HTTPS transport, and stable exit codes. |
+| `agent-runtime` | The embeddable runtime: session-scoped registry views and activation epochs, the checkpointable direct turn machine, prepared tool execution, host interaction, delegation, and reusable harness components for todos, memory, artifacts, and LCM. Re-exports `registry`, `ability`, `provider`, and `context`. The `lcm` feature adds the LCM integration and re-export. |
 | `agent-runtime-testkit` | Deterministic fakes, clocks, event recorders, reusable conformance suites, and neutral consumer adapter fixtures. |
 
-All crates except `agent-runtime-testkit` are intended as production
-dependencies; pick just the mechanism each consumer needs. The embeddable
-workspace baseline is Rust **1.86** (edition 2024); `agent-runtime-mcp` and the
-MCP-enabled `agent-runtime-cli` declare Rust **1.88** for the official protocol
-SDK. License: **MIT**.
+The workspace requires Rust **1.88** (edition 2024). License: **MIT**.
 
 ## Command-backed model providers
 
@@ -54,9 +48,8 @@ and the compile-checked
 ## Shared HTTP transport
 
 Enable `agent-runtime-provider/reqwest-transport` for the shared streaming
-implementation. Default builds retain their network-free dependency graph
-and Rust 1.86 baseline; the optional feature also builds on Rust 1.86 with the
-workspace lockfile. Hosts choose destination authority explicitly:
+implementation. Default builds retain their network-free dependency graph.
+Hosts choose destination authority explicitly:
 
 ```rust
 use agent_runtime_provider::{DestinationPolicy, ReqwestTransport};
@@ -67,14 +60,14 @@ let local = ReqwestTransport::new(DestinationPolicy::Loopback)
     .with_origin("http://127.0.0.1:8080/v1")?;
 ```
 
-Both transports implement `HttpTransport`. `PublicHttps` preserves the CLI's
-HTTPS and restricted-address checks. `Loopback` allows HTTP/HTTPS to 127/8,
+Both transports implement `HttpTransport`. `PublicHttps` requires HTTPS and
+rejects restricted addresses. `Loopback` allows HTTP/HTTPS to 127/8,
 ::1 or localhost only, with every DNS answer loopback. `ConfiguredOrigin`
 allows HTTP/HTTPS to exactly the origin passed to `with_origin` on any address
 class, for a self-hosted endpoint the user configured (for example a model
 server on the local network); without an origin it rejects every request.
-Origin pinning is optional for the other two policies; the CLI always pins its
-configured origin. All policies disable proxies and redirects, cap error bodies at 8 KiB and returned
+Origin pinning is optional for the other two policies. All policies disable
+proxies and redirects, cap error bodies at 8 KiB and returned
 headers at 128 (8 KiB each), and omit URL/header/body secrets from diagnostics.
 Use `.with_connect_timeout(Duration)` to override the ten-second default.
 Drop the pending request future or returned stream to cancel I/O; adapters
@@ -163,40 +156,6 @@ storage, `previous_response_id`, background responses, and hosted tools are
 rejected before credentials or network I/O. Model limits and reasoning effort
 availability remain host/catalog policy; the adapter does not embed Grok Build
 defaults.
-
-## Command-line quick start
-
-Build or install the isolated CLI package, then supply a provider credential
-through its environment variable. Model limits are intentionally explicit;
-use values published for the exact model and endpoint you selected.
-
-```sh
-cargo install --path crates/agent-runtime-cli
-
-export OPENAI_API_KEY='...'
-agent-runtime run \
-  --provider openai \
-  --model '<MODEL>' \
-  --context-tokens <CONTEXT_TOKENS> \
-  --max-input-tokens <MAX_INPUT_TOKENS> \
-  --max-output-tokens <MAX_OUTPUT_TOKENS> \
-  'Explain this repository in three sentences.'
-```
-
-Pipe a prompt by omitting the positional argument, or add `--output jsonl` to
-write one canonical schema-versioned event envelope per line. Credentials are
-accepted only through the documented environment variable (or a variable name
-selected with `--api-key-env`), never as a command argument. The CLI allows
-HTTPS provider endpoints only and denies redirects and restricted network
-destinations. See [`docs/cli.md`](docs/cli.md) for the full contract.
-
-The CLI can also load one explicit strict TOML file and inject trusted local
-MCP tools. A checked-in file grants no authority by itself: use
-`agent-runtime mcp inspect --config <PATH>` to review it, then pass both
-`--allow-mcp-server <SERVER>` and exact
-`--allow-mcp-tool <SERVER/TOOL>` values for that run. Stdio children receive
-only explicitly mapped environment variables; remote MCP and OAuth are not in
-the version-1 surface.
 
 ## Rust quick start
 
@@ -297,7 +256,9 @@ their real-user turn is admitted.
 Goal state is durable in versioned extension state, while scheduling remains
 strictly process-scoped—there is no daemon or restart-time execution.
 
-LCM is opt-in: a host supplies its transactional `LcmReader`/`LcmWriter`
+Flat summaries (`RuntimeBuilder::semantic_summary`) need no feature. Enable
+`agent-runtime/lcm` for lossless context memory, or `provider-summary` for LCM
+with the provider-backed summary model. A host supplies its `LcmReader`/`LcmWriter`
 adapter, one shared `LcmViewAuthority`, timeline resolver, summary model, and
 policy, then attaches the coordinator with `RuntimeBuilder::lcm`. Soft work is
 admitted only by `SessionHandle::try_idle_compaction`; hard work completes
@@ -316,16 +277,9 @@ the direct-package and facade composition examples.
 cargo test --workspace --all-features
 cargo clippy --all-targets --all-features -- -D warnings
 
-# MSRV 1.86. Every production package is listed: a partial list is how an MSRV
-# violation reaches a consumer, since newer syntax compiles fine on stable.
-cargo +1.86.0 build \
-  -p agent-runtime-registry -p agent-runtime-core -p agent-runtime-ability \
-  -p agent-runtime-provider -p agent-runtime-context -p agent-runtime-lcm \
-  -p agent-runtime-obs \
-  -p agent-runtime
-
-# The official MCP SDK raises the package-specific floor for these leaf hosts.
-cargo +1.88.0 build -p agent-runtime-mcp -p agent-runtime-cli --all-features
+# Test the standalone defaults separately: conformance enables LCM.
+cargo test -p agent-runtime --locked -- --test-threads=4
+cargo +1.88.0 build --workspace --all-features --locked
 
 # Dependency boundaries are contracts, not preferences.
 cargo tree -p agent-runtime-registry --no-default-features -e normal  # std-only

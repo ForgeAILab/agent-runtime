@@ -653,7 +653,7 @@ impl Text {
         let len = low + self.next() % (high - low + 1);
         let mut out = String::new();
         while out.len() < len {
-            if self.next() % 12 == 0 {
+            if self.next().is_multiple_of(12) {
                 out.push_str(&format!("{}", self.next() % 100_000));
             } else {
                 out.push_str(words[self.next() % words.len()]);

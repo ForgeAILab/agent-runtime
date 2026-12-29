@@ -1029,20 +1029,21 @@ impl CheckpointStore for MemoryStores {
     async fn save(&self, checkpoint: &TurnCheckpoint) -> Result<(), RuntimeError> {
         checkpoint.validate()?;
         let mut saved = self.checkpoints.lock().unwrap();
-        if let Some(previous) = saved.last() {
-            if previous.session == checkpoint.session && previous.turn == checkpoint.turn {
-                if previous.state_revision > checkpoint.state_revision {
-                    return Err(RuntimeError::conflict(
-                        "checkpoint revision moved backwards",
-                    ));
-                }
-                if previous.state_revision == checkpoint.state_revision {
-                    return if previous.operation_fingerprint == checkpoint.operation_fingerprint {
-                        Ok(())
-                    } else {
-                        Err(RuntimeError::conflict("checkpoint operation changed"))
-                    };
-                }
+        if let Some(previous) = saved.last()
+            && previous.session == checkpoint.session
+            && previous.turn == checkpoint.turn
+        {
+            if previous.state_revision > checkpoint.state_revision {
+                return Err(RuntimeError::conflict(
+                    "checkpoint revision moved backwards",
+                ));
+            }
+            if previous.state_revision == checkpoint.state_revision {
+                return if previous.operation_fingerprint == checkpoint.operation_fingerprint {
+                    Ok(())
+                } else {
+                    Err(RuntimeError::conflict("checkpoint operation changed"))
+                };
             }
         }
         saved.push(checkpoint.clone());

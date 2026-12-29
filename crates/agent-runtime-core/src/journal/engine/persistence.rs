@@ -241,21 +241,20 @@ impl<S: JournalStorage> JournalEngine<S> {
                 ..Default::default()
             };
             let mut pending = pin.roots.clone();
-            if let Some(record) = stored {
-                if metadata.writer_epochs.contains(&record.writer_epoch) {
-                    if let Some(head) = &record.head {
-                        // Issuing an epoch at open does not mean it published.
-                        // Only follow that epoch's own tip; selected roots are
-                        // already recorded in the pin.
-                        if head
-                            .decode::<JournalHead>(JournalObjectKind::Head)
-                            .map_err(invalid_state)?
-                            .writer_epoch
-                            == record.writer_epoch
-                        {
-                            pending.push(head.id.clone());
-                        }
-                    }
+            if let Some(record) = stored
+                && metadata.writer_epochs.contains(&record.writer_epoch)
+                && let Some(head) = &record.head
+            {
+                // Issuing an epoch at open does not mean it published.
+                // Only follow that epoch's own tip; selected roots are
+                // already recorded in the pin.
+                if head
+                    .decode::<JournalHead>(JournalObjectKind::Head)
+                    .map_err(invalid_state)?
+                    .writer_epoch
+                    == record.writer_epoch
+                {
+                    pending.push(head.id.clone());
                 }
             }
             let mut roots = BTreeSet::new();
@@ -372,12 +371,12 @@ impl<S: JournalStorage> JournalEngine<S> {
                 continue;
             }
             let record = self.storage.load(&self.domain, &candidate).await?;
-            if let Some(record) = &record {
-                if record.head.is_some() {
-                    let metadata: Metadata = decode(&record.engine)?;
-                    unresolved |= metadata.dependencies.unresolved;
-                    blocked |= metadata.dependencies.sessions.contains(session);
-                }
+            if let Some(record) = &record
+                && record.head.is_some()
+            {
+                let metadata: Metadata = decode(&record.engine)?;
+                unresolved |= metadata.dependencies.unresolved;
+                blocked |= metadata.dependencies.sessions.contains(session);
             }
             let mut catalog = BTreeMap::new();
             for pin in self.storage.pins(&self.domain, &candidate).await? {
@@ -643,12 +642,10 @@ impl<S: JournalStorage> JournalEngine<S> {
                 .active_pins
                 .get(&(source.session.clone(), source.pin.clone()))
                 .copied()
+                && let Some(target) = local.leases.get_mut(&current)
+                && target.writer_epoch == source.writer_epoch
             {
-                if let Some(target) = local.leases.get_mut(&current) {
-                    if target.writer_epoch == source.writer_epoch {
-                        *target = source.clone();
-                    }
-                }
+                *target = source.clone();
             }
         }
         if advance_epoch {
@@ -772,36 +769,36 @@ impl<S: JournalStorage> JournalEngine<S> {
             if self.domain.role == JournalRole::Ordinary {
                 let mut state = scratch.lock()?;
                 let record = state.sessions.get(lease.session()).ok_or_else(conflict)?;
-                if record.ordinary_snapshot.is_none() {
-                    if let Some((root, head)) = &record.current {
-                        let closure = reachable_closure(&state.objects, root, None, None)?;
-                        let snapshot = materialize_staged_snapshot(
-                            &self.domain.storage_id,
-                            head,
-                            &state.objects,
-                            &closure,
-                            &ReachableSet::default(),
-                        )?;
-                        let mut assembler = ObjectAssembler::default();
-                        let encoding = assembler
-                            .snapshot_cached(
-                                &snapshot,
-                                head.snapshot.planned_step_count,
-                                None,
-                                None,
-                                None,
-                            )
-                            .ok()
-                            .filter(|(roots, _)| roots == &head.snapshot)
-                            .map(|(_, encoding)| Arc::new(encoding));
-                        let record = state
-                            .sessions
-                            .get_mut(lease.session())
-                            .ok_or_else(conflict)?;
-                        record.ordinary_snapshot =
-                            Some(Arc::new(JournalSnapshotView::from_snapshot(snapshot)?));
-                        record.ordinary_encoding = encoding;
-                    }
+                if record.ordinary_snapshot.is_none()
+                    && let Some((root, head)) = &record.current
+                {
+                    let closure = reachable_closure(&state.objects, root, None, None)?;
+                    let snapshot = materialize_staged_snapshot(
+                        &self.domain.storage_id,
+                        head,
+                        &state.objects,
+                        &closure,
+                        &ReachableSet::default(),
+                    )?;
+                    let mut assembler = ObjectAssembler::default();
+                    let encoding = assembler
+                        .snapshot_cached(
+                            &snapshot,
+                            head.snapshot.planned_step_count,
+                            None,
+                            None,
+                            None,
+                        )
+                        .ok()
+                        .filter(|(roots, _)| roots == &head.snapshot)
+                        .map(|(_, encoding)| Arc::new(encoding));
+                    let record = state
+                        .sessions
+                        .get_mut(lease.session())
+                        .ok_or_else(conflict)?;
+                    record.ordinary_snapshot =
+                        Some(Arc::new(JournalSnapshotView::from_snapshot(snapshot)?));
+                    record.ordinary_encoding = encoding;
                 }
             }
             let operation = commit.batch.operation.clone();

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use agent_runtime_registry::{EntryProvenance, RegistryRevision, RegistrySource};
+use agent_runtime_registry::{EntryProvenance, RegistryRevision, RegistrySource, hex_digest};
 #[cfg(feature = "skill-files")]
 use sha2::{Digest, Sha256};
 
@@ -227,16 +227,6 @@ impl Skill {
     }
 }
 
-fn hex_digest(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(64);
-    for byte in digest {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
-}
-
 #[cfg(feature = "skill-files")]
 fn load_verified_instructions(path: &Path, expected: [u8; 32]) -> io::Result<String> {
     let bytes = std::fs::read(path)?;
@@ -423,10 +413,9 @@ mod tests {
         assert!(matches!(error, ActivationError::Unavailable { .. }));
         assert_eq!(
             descriptor.content_revision(),
-            &RegistryRevision::new(format!(
-                "sha256:{}",
-                hex_digest(&Sha256::digest(reviewed).into())
-            ))
+            &RegistryRevision::new(
+                "sha256:0f481f4699552c6dd1ab3aa2054951290ef5d644868c3ea133e3a0533559e64f"
+            )
         );
     }
 

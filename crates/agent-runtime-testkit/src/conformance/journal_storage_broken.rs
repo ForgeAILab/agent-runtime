@@ -267,10 +267,8 @@ impl<F: Fault> JournalStorage for Broken<F> {
         {
             let continued = request.after.is_some();
             let mut page = self.inner().collection_page(d, s, request).await?;
-            if continued {
-                if let JournalCollectionItems::Members(ids) = &mut page.items {
-                    ids[0] = self.inner().members(d, s).await?.into_iter().min().unwrap();
-                }
+            if continued && let JournalCollectionItems::Members(ids) = &mut page.items {
+                ids[0] = self.inner().members(d, s).await?.into_iter().min().unwrap();
             }
             return Ok(page);
         }

@@ -445,10 +445,10 @@ fn lcm_coordinator(
 async fn await_terminal(checkpoints: &InMemoryCheckpointStore, id: &SessionId) -> TurnCheckpoint {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Some(checkpoint) = checkpoints.load_latest(id).await.unwrap() {
-                if checkpoint.state.is_terminal() {
-                    return checkpoint;
-                }
+            if let Some(checkpoint) = checkpoints.load_latest(id).await.unwrap()
+                && checkpoint.state.is_terminal()
+            {
+                return checkpoint;
             }
             tokio::task::yield_now().await;
         }

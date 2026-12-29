@@ -226,12 +226,12 @@ impl SessionAbilities {
     pub(crate) fn fold_loaded(&self, interaction_ready: bool) -> bool {
         let mut state = self.state.lock().expect("activation state poisoned");
         let current = state.epochs.history().len() - 1;
-        if let Some(prefix) = &mut state.prefix {
-            if prefix.epoch != current {
-                prefix.epoch = current;
-                prefix.interaction_ready = interaction_ready;
-                return true;
-            }
+        if let Some(prefix) = &mut state.prefix
+            && prefix.epoch != current
+        {
+            prefix.epoch = current;
+            prefix.interaction_ready = interaction_ready;
+            return true;
         }
         false
     }

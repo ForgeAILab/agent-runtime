@@ -57,10 +57,8 @@ impl TurnMachine {
             .driver
             .interrupts_external_checkpoint(&checkpoint.materialize());
         if activation_changed || external_interrupted {
-            if external_interrupted {
-                if let Some(abilities) = &self.execution.abilities {
-                    abilities.discard_uncommitted_activation();
-                }
+            if external_interrupted && let Some(abilities) = &self.execution.abilities {
+                abilities.discard_uncommitted_activation();
             }
             self.close_unanswered_tool_calls(
                 &checkpoint,
@@ -94,30 +92,27 @@ impl TurnMachine {
             if !matches!(
                 checkpoint.state,
                 TurnState::Completing { .. } | TurnState::PublishingTerminal { .. }
-            ) {
-                if let Err(error) = self
-                    .transition(TurnState::Completing {
-                        finish: finish.clone(),
-                        visible_output: checkpoint.visible_output,
-                        provider_error_kind: None,
-                    })
-                    .await
-                {
-                    self.emit_non_durable_failure(error, checkpoint.visible_output);
-                    return;
-                }
+            ) && let Err(error) = self
+                .transition(TurnState::Completing {
+                    finish: finish.clone(),
+                    visible_output: checkpoint.visible_output,
+                    provider_error_kind: None,
+                })
+                .await
+            {
+                self.emit_non_durable_failure(error, checkpoint.visible_output);
+                return;
             }
-            if !matches!(checkpoint.state, TurnState::PublishingTerminal { .. }) {
-                if let Err(error) = self
+            if !matches!(checkpoint.state, TurnState::PublishingTerminal { .. })
+                && let Err(error) = self
                     .transition(TurnState::PublishingTerminal {
                         finish: finish.clone(),
                         visible_output: checkpoint.visible_output,
                     })
                     .await
-                {
-                    self.emit_non_durable_failure(error, checkpoint.visible_output);
-                    return;
-                }
+            {
+                self.emit_non_durable_failure(error, checkpoint.visible_output);
+                return;
             }
             self.publish_terminal(finish, checkpoint.visible_output)
                 .await;

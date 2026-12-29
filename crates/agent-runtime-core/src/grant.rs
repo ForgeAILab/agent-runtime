@@ -651,7 +651,7 @@ impl CapabilityGrant {
     /// consume or alter a grant on a failed check, per the spec's own
     /// "without consuming or altering another grant".
     // `fetch_update` is deprecated on newer toolchains; its replacement is not
-    // available at the declared MSRV (1.86).
+    // available at the declared MSRV.
     #[allow(deprecated)]
     pub(crate) fn consume(&self) -> bool {
         self.remaining_uses

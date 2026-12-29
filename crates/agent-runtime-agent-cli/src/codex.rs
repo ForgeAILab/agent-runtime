@@ -453,10 +453,10 @@ impl SessionHomes {
             } else {
                 std::fs::remove_file(&path)
             };
-            if let Err(e) = removed {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    errors.push(format!("{}: {e}", path.display()));
-                }
+            if let Err(e) = removed
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                errors.push(format!("{}: {e}", path.display()));
             }
         }
         if errors.is_empty() {

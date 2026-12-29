@@ -145,10 +145,10 @@ impl SessionJournal for Mutant {
             request.expected_root_epoch = self.inner.root_epoch()?;
         }
         let report = self.inner.collect(request).await?;
-        if self.defect == Defect::DeletePinnedObject {
-            if let Some(batch) = self.latest_batch.lock().unwrap().clone() {
-                self.deleted.lock().unwrap().insert(batch);
-            }
+        if self.defect == Defect::DeletePinnedObject
+            && let Some(batch) = self.latest_batch.lock().unwrap().clone()
+        {
+            self.deleted.lock().unwrap().insert(batch);
         }
         Ok(report)
     }

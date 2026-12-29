@@ -19,9 +19,13 @@ use agent_runtime::core::catalog::{ModelLimits, ResolvedModelProfile};
 use agent_runtime::core::checkpoint::{CheckpointStore, TurnCheckpoint};
 use agent_runtime::core::store::{SessionSnapshot, SessionStore};
 use agent_runtime::harness::{
-    ComponentDescriptor, LcmCoordinator, LcmCoordinatorPolicy, LcmTimelineBinding,
-    StaticLcmTimelineResolver, ToolOutputPatch, ToolOutputProcessor, ToolOutputView,
+    ComponentDescriptor, ToolOutputPatch, ToolOutputProcessor, ToolOutputView,
 };
+#[cfg(feature = "lcm")]
+use agent_runtime::harness::{
+    LcmCoordinator, LcmCoordinatorPolicy, LcmTimelineBinding, StaticLcmTimelineResolver,
+};
+#[cfg(feature = "lcm")]
 use agent_runtime::lcm::{
     LcmSummaryError, LcmSummaryModel, LcmSummaryModelRequest, LcmSummaryModelResponse,
     LcmTimelineId,
@@ -30,8 +34,10 @@ use agent_runtime::prelude::*;
 use agent_runtime::provider::fake::{FakeProvider, ScriptedStream, tool_call_fragments};
 use agent_runtime::registry::RegistryRevision;
 use agent_runtime::runtime::{Runtime, RuntimeBuilder, SessionHandle, StartSession};
+#[cfg(feature = "lcm")]
 use agent_runtime_lcm::memory::InMemoryLcmStore;
 
+#[cfg(feature = "lcm")]
 const TIMELINE_ID: &str = "timeline-failed-tool-step";
 
 #[derive(Debug)]
@@ -122,9 +128,11 @@ impl CheckpointStore for MemoryCheckpointStore {
     }
 }
 
+#[cfg(feature = "lcm")]
 #[derive(Debug)]
 struct UnusedSummaryModel(RegistryRevision);
 
+#[cfg(feature = "lcm")]
 #[async_trait]
 impl LcmSummaryModel for UnusedSummaryModel {
     fn id(&self) -> &str {
@@ -143,6 +151,7 @@ impl LcmSummaryModel for UnusedSummaryModel {
     }
 }
 
+#[cfg(feature = "lcm")]
 fn coordinator(session: &SessionId, store: Arc<InMemoryLcmStore>) -> Arc<LcmCoordinator> {
     let binding = LcmTimelineBinding::new(
         session.clone(),
@@ -326,6 +335,7 @@ async fn a_session_saved_after_a_failed_tool_step_resumes_cleanly() {
     assert_eq!(run_turn(&resumed, "carry on").await, TurnFinish::Completed);
 }
 
+#[cfg(feature = "lcm")]
 /// The same host with an LCM timeline: the failed turn appended nothing to
 /// it, so the closed exchange reaches the timeline with the next completed
 /// turn and the session keeps working after that.

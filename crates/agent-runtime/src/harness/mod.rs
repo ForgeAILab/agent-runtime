@@ -4,7 +4,9 @@ mod artifacts;
 mod capability_search;
 mod fetch;
 mod goals;
+#[cfg(feature = "lcm")]
 mod lcm;
+#[cfg(feature = "lcm")]
 mod legacy_semantic_summary;
 mod live_abilities;
 mod memory;
@@ -17,6 +19,7 @@ mod todos;
 #[cfg(feature = "provider-summary")]
 pub use agent_runtime_lcm::{ProviderLcmSummaryModel, ProviderSummaryLimits, ProviderSummaryScope};
 
+#[cfg(feature = "lcm")]
 pub use agent_runtime_lcm::{
     ExpansionItem, ExpansionRequest, LcmExpansion, LcmExpansionCursor, LcmNodeId, LcmReader,
     LcmStore, LcmSummaryModel, LcmSummaryModelRequest, LcmSummaryModelResponse, LcmView,
@@ -40,15 +43,31 @@ pub use goals::{
     CREATE_GOAL_TOOL_NAME, CreateGoalTool, GET_GOAL_TOOL_NAME, GetGoalTool, GoalComponent,
     UPDATE_GOAL_TOOL_NAME, UpdateGoalTool,
 };
+#[cfg(feature = "lcm")]
 pub use lcm::{
-    DEFAULT_FORK_SUMMARY_MAX_CHARS, DefaultLcmSourceClassifier, LCM_COMPONENT_ID,
-    LCM_IDLE_COMPACTION_PURPOSE, LCM_STATE_SCHEMA_VERSION, LCM_SUMMARY_PURPOSE, LcmCoordinator,
-    LcmCoordinatorPolicy, LcmRecoveryPolicy, LcmSourceClassifier, LcmTimelineBinding,
-    LcmTimelineResolver, StaticLcmTimelineResolver,
+    DEFAULT_FORK_SUMMARY_MAX_CHARS, DefaultLcmSourceClassifier, LCM_IDLE_COMPACTION_PURPOSE,
+    LCM_STATE_SCHEMA_VERSION, LCM_SUMMARY_PURPOSE, LcmCoordinator, LcmCoordinatorPolicy,
+    LcmSourceClassifier, LcmTimelineBinding, LcmTimelineResolver, StaticLcmTimelineResolver,
 };
+#[cfg(feature = "lcm")]
 #[allow(unused_imports)]
 pub(crate) use lcm::{EphemeralLcmGuard, LcmExpansionObservation, import_semantic_summary_v1};
-pub(crate) use legacy_semantic_summary::LEGACY_SEMANTIC_SUMMARY_COMPONENT_ID;
+
+/// Stable state namespace, also recognized when the coordinator is not built.
+pub const LCM_COMPONENT_ID: &str = "harness.lcm";
+
+/// Explicit host recovery choice; absence fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LcmRecoveryPolicy {
+    /// Retain canonical source identity and project the existing summaries.
+    Adopt,
+    /// Replace the timeline and carry its projected summary.
+    Fork,
+    /// Logically retire the old binding and start an empty replacement.
+    Retire,
+}
+
 pub(crate) use live_abilities::{
     ACTIVATION_STATE_NAMESPACE, LiveAbilityRuntime, SessionAbilities, emit_activation_epoch,
 };

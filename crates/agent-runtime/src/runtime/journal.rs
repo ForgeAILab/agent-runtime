@@ -289,8 +289,7 @@ impl SessionPersistence {
         session: SessionId,
         explicit_id: bool,
         import_legacy: bool,
-        flat_summary: bool,
-        lcm: Option<Arc<crate::harness::LcmCoordinator>>,
+        strategy: &crate::runtime::engine::SummaryStrategy,
         session_store: Option<Arc<dyn SessionStore>>,
         checkpoint_store: Option<Arc<dyn CheckpointStore>>,
     ) -> Result<OpenedSessionPersistence, RuntimeError> {
@@ -425,8 +424,7 @@ impl SessionPersistence {
                     &session,
                     legacy_snapshot.as_ref(),
                     legacy_checkpoint.as_ref(),
-                    flat_summary,
-                    lcm.as_deref(),
+                    strategy,
                 )?;
                 // The exact head is the import visibility point. Before it
                 // lands, v3 remains authoritative; after it lands, discovery
@@ -494,8 +492,7 @@ impl SessionPersistence {
                     &session,
                     legacy_snapshot.as_ref(),
                     exact.as_ref(),
-                    flat_summary,
-                    lcm.as_deref(),
+                    strategy,
                 )?;
                 Box::pin(commit_domain(
                     ordinary.as_mut().expect("partial import checked above"),
@@ -749,6 +746,7 @@ impl SessionPersistence {
         })
     }
 
+    #[cfg(feature = "lcm")]
     pub(crate) async fn save_snapshot(
         &self,
         snapshot: &SessionSnapshot,
@@ -847,10 +845,10 @@ impl Drop for SessionPersistence {
             let mut close = Box::pin(async move {
                 let _ = journal.close(lease).await;
             });
-            if futures_util::FutureExt::now_or_never(&mut close).is_none() {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(close);
-                }
+            if futures_util::FutureExt::now_or_never(&mut close).is_none()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                runtime.spawn(close);
             }
         }
     }
@@ -953,10 +951,10 @@ async fn reject_lost_capability(
     counterpart: Option<Arc<dyn SessionJournal>>,
     session: &SessionId,
 ) -> Result<(), RuntimeError> {
-    if let Some(counterpart) = counterpart {
-        if inspect_head(counterpart.as_ref(), session).await?.is_some() {
-            return Err(incompatible_store());
-        }
+    if let Some(counterpart) = counterpart
+        && inspect_head(counterpart.as_ref(), session).await?.is_some()
+    {
+        return Err(incompatible_store());
     }
     Ok(())
 }
