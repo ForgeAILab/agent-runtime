@@ -5,7 +5,41 @@ All notable changes to this project are documented here. The format follows
 pre-1.0 semantic versioning: while the major version is `0`, minor releases may
 contain breaking changes and are coordinated with consumer proposals.
 
-## [Unreleased] — 0.19.0
+## [Unreleased]
+
+## [0.19.0] - 2026-12-29
+
+### Breaking
+
+- Enable `agent-runtime`'s `lcm` feature for `agent_runtime::lcm`,
+  `RuntimeBuilder::lcm`, soft turn boundaries, idle LCM compaction and expansion.
+  `provider-summary` enables `lcm` too. Flat summaries need neither feature.
+  To resume a saved LCM session, enable the feature **and** configure its
+  coordinator. No session or journal conversion is needed.
+- Use Rust 1.88 or newer for all workspace packages. Refresh your
+  lockfile for `sha2` 0.11. Existing digests and IDs are unchanged.
+- The `obs` feature, `agent-runtime-obs` and the reference
+  `agent-runtime-cli` executable are removed. Drop those dependencies and the
+  feature. Attach a host `EventObserver` or subscribe to session events, and
+  run turns from your own executable (see `agent-runtime`'s `quickstart`
+  example). The separate `agent-runtime-agent-cli` adapters remain available.
+- `ImageWindow` literals now need `high` and `max_bytes`.
+  Set `high` above twice `inline` to replace older images less often and
+  preserve more of the cached prefix. Reaching either `high` images or
+  `max_bytes` encoded URL bytes (including data URL headers) keeps the newest
+  `inline` images. The newest user message remains exempt. `ImageWindow::new(n)`
+  leaves both marks unset, preserving the old behavior and serialized form.
+- `ContentPart::Audio { url, duration_seconds, transcript }`
+  requires an arm in exhaustive matches. Old journals remain readable.
+- Event schema 19 adds `ModelFallbackReason::CredentialRejected`
+  (`credential_rejected`). After the existing renewal opportunity, a safe
+  request can move to the next configured model, skipping the rejected
+  provider/credential pair for this turn. Providers with multiple credentials
+  under one name can distinguish them with `Provider::credential_binding`.
+- `TurnCommitView` has `planned_input_tokens: Option<u64>`.
+- `CompactionPolicy` struct literals need `user_bound_chars: 4_000`,
+  `assistant_bound_chars: 1_000` and `tool_result_bound_chars: 200` for the
+  new defaults. `CompactionPolicy::new` is unchanged and sets all three.
 
 ### Added
 
@@ -18,35 +52,6 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ### Changed
 
-- **Breaking:** Enable `agent-runtime`'s `lcm` feature for `agent_runtime::lcm`,
-  `RuntimeBuilder::lcm`, soft turn boundaries, idle LCM compaction and expansion.
-  `provider-summary` enables `lcm` too. Flat summaries need neither feature.
-  To resume a saved LCM session, enable the feature **and** configure its
-  coordinator. No session or journal conversion is needed.
-- **Breaking:** Use Rust 1.88 or newer for all workspace packages. Refresh your
-  lockfile for `sha2` 0.11. Existing digests and IDs are unchanged.
-- **Breaking:** The `obs` feature, `agent-runtime-obs` and the reference
-  `agent-runtime-cli` executable are removed. Drop those dependencies and the
-  feature. Attach a host `EventObserver` or subscribe to session events, and
-  run turns from your own executable (see `agent-runtime`'s `quickstart`
-  example). The separate `agent-runtime-agent-cli` adapters are unchanged.
-
-- **Breaking:** `ImageWindow` literals now need `high` and `max_bytes`.
-  Set `high` above twice `inline` to replace older images less often and
-  preserve more of the cached prefix. Reaching either `high` images or
-  `max_bytes` encoded URL bytes (including data URL headers) keeps the newest
-  `inline` images. The newest user message remains exempt. `ImageWindow::new(n)`
-  leaves both marks unset, preserving the old behavior and serialized form.
-
-- **Breaking:** `ContentPart::Audio { url, duration_seconds, transcript }`
-  requires an arm in exhaustive matches. Old journals remain readable.
-
-- **Breaking:** Event schema 19 adds `ModelFallbackReason::CredentialRejected`
-  (`credential_rejected`). After the existing renewal opportunity, a safe
-  request can move to the next configured model, skipping the rejected
-  provider/credential pair for this turn. Providers with multiple credentials
-  under one name can distinguish them with `Provider::credential_binding`.
-
 - The planner leaves fitting requests intact, including tool results. On
   overflow, structural compaction reclaims reasoning, optional context and
   tool results toward the low watermark. It now shortens messages only if
@@ -56,10 +61,6 @@ contain breaking changes and are coordinated with consumer proposals.
 - A semantic summary is due by the planner's count of the last request when that
   is higher than the provider's. Before, the planner could drop turns while the
   trigger still saw room.
-- **Breaking:** `TurnCommitView` has `planned_input_tokens: Option<u64>`.
-- **Breaking:** `CompactionPolicy` struct literals need `user_bound_chars: 4_000`,
-  `assistant_bound_chars: 1_000` and `tool_result_bound_chars: 200` for the
-  new defaults. `CompactionPolicy::new` is unchanged and sets all three.
 - Command providers, CLI agents and stdio MCP now use `process-wrap` 10.
   Cleanup stops helpers even if the leader exits first and a helper keeps
   the output pipe open. This removes `command-group` and `nix` 0.27.
