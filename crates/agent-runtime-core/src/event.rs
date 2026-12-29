@@ -140,7 +140,10 @@ use crate::usage::UsageRecord;
 /// task that stops at a configured limit is reported as that, not as a
 /// completion carrying whatever the child last said. Additive, so a v16
 /// envelope still deserializes.
-pub const SCHEMA_VERSION: u32 = 17;
+///
+/// Bumped to 18 for [`RuntimeEvent::ChildOutcomesDelivered`]. Additive;
+/// earlier envelopes have no serving-turn delivery event.
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// Why a canonical persistent goal projection changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1615,6 +1618,12 @@ pub enum RuntimeEvent {
         /// Content-handling requirement.
         sensitivity: InteractionSensitivity,
     },
+    /// A host message carrying ready child outcomes committed in the
+    /// envelope's serving turn. No reply text or artifact data is repeated.
+    ChildOutcomesDelivered {
+        /// Child identities in delivery order.
+        children: Vec<ChildId>,
+    },
     /// A delegated child completed a task. The child remains available for
     /// follow-ups within its limits; this is not a terminal event.
     ChildCompleted {
@@ -1821,6 +1830,37 @@ mod tests {
             serde_json::json!({"event":"child_limit_reached","child":"child-1","limit":"output"})
         );
         assert_eq!(serde_json::from_value::<RuntimeEvent>(json).unwrap(), event);
+    }
+
+    #[test]
+    fn child_delivery_is_additive_to_v17_journals() {
+        let previous = EventEnvelope::new(
+            0,
+            EventId::new("e0"),
+            SessionId::new("s"),
+            None,
+            Timestamp::ZERO,
+            RuntimeEvent::ChildCompleted {
+                child: ChildId::new("child-1"),
+                result: "done".into(),
+            },
+        );
+        let mut legacy = serde_json::to_value(&previous).unwrap();
+        legacy["schema_version"] = 17.into();
+        let decoded: EventEnvelope = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.payload, previous.payload);
+        let delivery = RuntimeEvent::ChildOutcomesDelivered {
+            children: vec![ChildId::new("child-1")],
+        };
+        let wire = serde_json::to_value(&delivery).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"event":"child_outcomes_delivered","children":["child-1"]})
+        );
+        assert_eq!(
+            serde_json::from_value::<RuntimeEvent>(wire).unwrap(),
+            delivery
+        );
     }
 
     #[test]

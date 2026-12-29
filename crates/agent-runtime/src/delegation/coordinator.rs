@@ -30,10 +30,6 @@ impl DelegationCoordinator {
             ));
         }
         let mut restored = BTreeMap::new();
-        let mut restored_outcomes = BTreeMap::new();
-        let mut restored_ledger = BTreeMap::new();
-        let mut outcome_cursor = ChildOutcomeCursor::initial(parent.id().clone());
-        let mut outcome_state_revision = 0_u64;
         let mut next_child = 0_u64;
         if let Some(state) = parent.extension_state(CHILD_CATALOG_NAMESPACE) {
             if state.revision != RegistryRevision::new(CHILD_CATALOG_REVISION) {
@@ -137,108 +133,25 @@ impl DelegationCoordinator {
                 );
             }
         }
-        if let Some(state) = parent.extension_state(CHILD_OUTCOME_CURSOR_NAMESPACE) {
-            if state.revision != RegistryRevision::new(CHILD_OUTCOME_CURSOR_REVISION) {
-                return Err(RuntimeError::conflict(format!(
-                    "unsupported child outcome cursor revision `{}`",
-                    state.revision
-                )));
-            }
-            let persisted: ProtectedChildOutcomeState = serde_json::from_value(state.value)
-                .map_err(|error| {
-                    RuntimeError::new(
-                        ErrorKind::Serialization,
-                        format!("child outcome cursor could not be restored: {error}"),
-                    )
-                })?;
-            if persisted.schema_version != CHILD_OUTCOME_CURSOR_SCHEMA_VERSION
-                || persisted.parent != *parent.id()
-                || !persisted.cursor.belongs_to(parent.id())
-            {
-                return Err(RuntimeError::conflict(
-                    "child outcome cursor contains inconsistent parent or schema identity",
-                ));
-            }
-            persisted.cursor.validate(parent.id())?;
-            let known_children = restored.keys().collect::<std::collections::BTreeSet<_>>();
-            if persisted
-                .cursor
-                .consumed()
-                .iter()
-                .any(|key| !known_children.contains(&key.child()))
-            {
-                return Err(RuntimeError::conflict(
-                    "child outcome cursor references an unknown child",
-                ));
-            }
-            outcome_cursor = persisted.cursor.clone();
-            outcome_state_revision = persisted.revision.max(outcome_cursor.revision());
-            let ready_projection = persisted.ready.clone();
-            for (key, outcome) in persisted.outcomes {
-                if !restored.contains_key(key.child()) {
-                    return Err(RuntimeError::conflict(
-                        "protected child outcome references an unknown child",
-                    ));
-                }
-                if key.child() != outcome.child() {
-                    return Err(RuntimeError::conflict(
-                        "protected child outcome key does not match its outcome",
-                    ));
-                }
-                // The outcome key is part of the protected idempotency
-                // contract.  Its variant is not merely descriptive: a
-                // Completed key must never make a returned interaction
-                // eligible for automatic delivery (or vice versa), and a
-                // forged NeedsInput key must not make a different request
-                // eligible.  Validate the pair as one closed sum rather than
-                // validating only the NeedsInput payload.
-                validate_outcome_key_value(&key, &outcome)?;
-                let map_key = (key.child().clone(), key.outcome().clone());
-                if restored_ledger
-                    .insert(map_key.clone(), outcome.clone())
-                    .is_some()
-                {
-                    return Err(RuntimeError::conflict(
-                        "duplicate protected child outcome identity",
-                    ));
-                }
-                let is_ready = ready_projection.as_ref().map_or_else(
-                    || !outcome_cursor.contains(&key),
-                    |ready| ready.contains(&key) && !outcome_cursor.contains(&key),
-                );
-                if is_ready && restored_outcomes.insert(map_key, outcome).is_some() {
-                    return Err(RuntimeError::conflict(
-                        "duplicate protected child delivery identity",
-                    ));
-                }
-            }
-            if persisted.cursor.consumed().iter().any(|key| {
-                !restored_ledger.contains_key(&(key.child().clone(), key.outcome().clone()))
-            }) {
-                return Err(RuntimeError::conflict(
-                    "child outcome cursor references an outcome missing from the ledger",
-                ));
-            }
-            if let Some(ready) = ready_projection {
-                if ready.windows(2).any(|pair| pair[0] >= pair[1]) {
-                    return Err(RuntimeError::conflict(
-                        "protected child delivery identities must be sorted and unique",
-                    ));
-                }
-                if ready.iter().any(|key| {
-                    !restored_ledger.contains_key(&(key.child().clone(), key.outcome().clone()))
-                }) {
-                    return Err(RuntimeError::conflict(
-                        "protected child delivery identity has no ledger outcome",
-                    ));
-                }
-                if ready.iter().any(|key| outcome_cursor.contains(key)) {
-                    return Err(RuntimeError::conflict(
-                        "protected child delivery identity is already consumed",
-                    ));
-                }
-            }
-        }
+        // Recovery can reach a tool boundary before the host rebinds. Read
+        // and register on the same side of any such publication.
+        let mut binding = parent
+            .inner()
+            .execution
+            .child_delivery
+            .coordinator
+            .lock()
+            .expect("child delivery binding poisoned");
+        let RestoredOutcomes {
+            ready: restored_outcomes,
+            ledger: restored_ledger,
+            cursor: outcome_cursor,
+            revision: outcome_state_revision,
+        } = restore_outcomes(
+            parent.id(),
+            parent.extension_state(CHILD_OUTCOME_CURSOR_NAMESPACE),
+            restored.keys().collect(),
+        )?;
         let restored_durable_outcomes = restored_ledger
             .keys()
             .map(|(child, outcome)| ChildOutcomeKey::new(child.clone(), outcome.clone()))
@@ -277,9 +190,10 @@ impl DelegationCoordinator {
                 returned_inputs_changed: Notify::new(),
                 next_child: AtomicU64::new(next_child),
                 bind_gate: tokio::sync::Mutex::new(()),
-                catalog_save_gate: tokio::sync::Mutex::new(()),
             }),
         };
+        *binding = Arc::downgrade(&coordinator.inner);
+        drop(binding);
         coordinator.watch_parent_shutdown();
         let recovered = coordinator.list();
         for status in &recovered {
@@ -579,9 +493,8 @@ impl DelegationCoordinator {
     /// explicit follow-up or stop supersedes it, and the parent snapshot is
     /// saved before the turn continues. The ledger keeps the outcome, so
     /// [`Self::task_outcome`] still returns it. If the turn ends before the
-    /// result commits, or the process stops before the snapshot is saved,
-    /// the outcome stays ready and is delivered automatically: a crash can
-    /// repeat a delivery but cannot lose one.
+    /// result commits, the outcome stays ready. Its withdrawal and the
+    /// result enter the same protected checkpoint.
     ///
     /// Fails when `outcome` is not a durable recorded outcome of this parent
     /// or `turn` is not the parent's serving turn.
@@ -594,12 +507,13 @@ impl DelegationCoordinator {
         let (child, identity) = (outcome.child(), outcome.identity());
         let key = ChildOutcomeKey::new(child.clone(), identity.clone());
         let map_key = (child.clone(), identity);
-        let recorded = self
+        let durable = self
             .inner
             .durable_task_outcomes
             .lock()
             .expect("durable child outcomes poisoned")
-            .contains(&key)
+            .contains(&key);
+        let recorded = durable
             && self
                 .inner
                 .task_outcome_ledger
@@ -612,63 +526,33 @@ impl DelegationCoordinator {
                 "child `{child}` has no durable recorded outcome matching the acknowledged one"
             )));
         }
-        // The hook lives in the parent's execution context, which the
-        // coordinator already owns; a strong reference would keep both alive
-        // until the turn ends.
-        let coordinator = Arc::downgrade(&self.inner);
-        let outcome = outcome.clone();
         self.inner
             .parent
             .inner()
             .execution
-            .on_tool_result_committed(
-                turn.clone(),
-                call.clone(),
-                Box::new(move || {
-                    Box::pin(async move {
-                        if let Some(inner) = coordinator.upgrade() {
-                            DelegationCoordinator { inner }
-                                .withdraw_delivered_outcome(&map_key, &outcome)
-                                .await;
-                        }
-                    })
-                }),
-            )
+            .on_tool_result_committed(turn.clone(), call.clone(), key)
     }
 
-    /// Removes one exact outcome from the automatic-delivery projection and
-    /// persists the change. A no-op when admission already consumed it or a
-    /// follow-up superseded it. A failed save is recorded like any other
-    /// protected-outcome persistence failure.
-    async fn withdraw_delivered_outcome(
-        &self,
-        map_key: &(ChildId, TaskOutcomeKey),
-        outcome: &ChildTaskOutcome,
-    ) {
-        let withdrawn = {
-            let _admission = self
-                .inner
-                .outcome_admission_gate
-                .lock()
-                .expect("child outcome admission gate poisoned");
-            let mut ready = self
-                .inner
-                .ready_task_outcomes
-                .lock()
-                .expect("ready child task outcomes poisoned");
-            if ready.get(map_key) == Some(outcome) {
-                ready.remove(map_key);
-                self.inner
-                    .outcome_state_revision
-                    .fetch_add(1, Ordering::AcqRel);
-                true
-            } else {
-                false
-            }
-        };
-        if withdrawn {
-            let _ = self.persist_catalog().await;
+    /// Resolve the same serving-turn acknowledgement for a tool result or
+    /// a host message. Only remove the selected identities: collectors may
+    /// already have staged unrelated outcomes while the checkpoint saved.
+    pub(super) fn withdraw_delivered_outcomes(&self, keys: &[ChildOutcomeKey]) {
+        let _admission = self
+            .inner
+            .outcome_admission_gate
+            .lock()
+            .expect("child outcome admission gate poisoned");
+        let mut ready = self
+            .inner
+            .ready_task_outcomes
+            .lock()
+            .expect("ready child task outcomes poisoned");
+        for key in keys {
+            ready.remove(&(key.child().clone(), key.outcome().clone()));
         }
+        self.inner
+            .outcome_state_revision
+            .fetch_add(1, Ordering::AcqRel);
     }
 
     /// Returns a snapshot of every currently ready protected outcome in
@@ -917,21 +801,10 @@ impl DelegationCoordinator {
                 .collect::<Vec<_>>();
             let mut checkpoint_cursor = next.clone();
             checkpoint_cursor.prune_to(checkpoint_ready.iter().cloned());
-            // Completed results may contain protected child text and artifacts;
-            // the synthetic model projection therefore remains Sensitive for
-            // the entire batch, not only for questionnaire outcomes.
-            let sensitivity = InternalTurnSensitivity::Sensitive;
-            let content =
-                child_completion_content(&available, self.inner.config.delivery_inline_bytes);
-            let input = InternalTurnInput::new(
-                content,
-                InternalTurnSource {
-                    kind: CHILD_COMPLETION_SOURCE_KIND.to_owned(),
-                    id: format!("cursor-{}", next.revision()),
-                    revision: RegistryRevision::new("delegation-child-completion-1"),
-                    sensitivity,
-                    goal: None,
-                },
+            let input = child_completion_input(
+                &available,
+                self.inner.config.delivery_inline_bytes,
+                format!("cursor-{}", next.revision()),
             )?;
             let next_outcome_state_revision = self
                 .inner
@@ -1041,6 +914,136 @@ impl DelegationCoordinator {
             cursor: committed,
         })
     }
+}
+
+pub(super) struct RestoredOutcomes {
+    pub(super) ready: BTreeMap<(ChildId, TaskOutcomeKey), ChildTaskOutcome>,
+    ledger: BTreeMap<(ChildId, TaskOutcomeKey), ChildTaskOutcome>,
+    cursor: ChildOutcomeCursor,
+    revision: u64,
+}
+
+/// Recovery of a serving turn can precede reattachment of its coordinator.
+/// Apply the same identity and projection checks in both cases.
+pub(super) fn restore_outcomes(
+    parent: &SessionId,
+    state: Option<VersionedSessionState>,
+    known_children: std::collections::BTreeSet<&ChildId>,
+) -> Result<RestoredOutcomes, RuntimeError> {
+    let mut restored_outcomes = BTreeMap::new();
+    let mut restored_ledger = BTreeMap::new();
+    let mut outcome_cursor = ChildOutcomeCursor::initial(parent.clone());
+    let mut outcome_state_revision = 0_u64;
+    if let Some(state) = state {
+        if state.revision != RegistryRevision::new(CHILD_OUTCOME_CURSOR_REVISION) {
+            return Err(RuntimeError::conflict(format!(
+                "unsupported child outcome cursor revision `{}`",
+                state.revision
+            )));
+        }
+        let persisted: ProtectedChildOutcomeState =
+            serde_json::from_value(state.value).map_err(|error| {
+                RuntimeError::new(
+                    ErrorKind::Serialization,
+                    format!("child outcome cursor could not be restored: {error}"),
+                )
+            })?;
+        if persisted.schema_version != CHILD_OUTCOME_CURSOR_SCHEMA_VERSION
+            || persisted.parent != *parent
+            || !persisted.cursor.belongs_to(parent)
+        {
+            return Err(RuntimeError::conflict(
+                "child outcome cursor contains inconsistent parent or schema identity",
+            ));
+        }
+        persisted.cursor.validate(parent)?;
+        if persisted
+            .cursor
+            .consumed()
+            .iter()
+            .any(|key| !known_children.contains(&key.child()))
+        {
+            return Err(RuntimeError::conflict(
+                "child outcome cursor references an unknown child",
+            ));
+        }
+        outcome_cursor = persisted.cursor.clone();
+        outcome_state_revision = persisted.revision.max(outcome_cursor.revision());
+        let ready_projection = persisted.ready.clone();
+        for (key, outcome) in persisted.outcomes {
+            if !known_children.contains(key.child()) {
+                return Err(RuntimeError::conflict(
+                    "protected child outcome references an unknown child",
+                ));
+            }
+            if key.child() != outcome.child() {
+                return Err(RuntimeError::conflict(
+                    "protected child outcome key does not match its outcome",
+                ));
+            }
+            // The outcome key is part of the protected idempotency
+            // contract.  Its variant is not merely descriptive: a
+            // Completed key must never make a returned interaction
+            // eligible for automatic delivery (or vice versa), and a
+            // forged NeedsInput key must not make a different request
+            // eligible.  Validate the pair as one closed sum rather than
+            // validating only the NeedsInput payload.
+            validate_outcome_key_value(&key, &outcome)?;
+            let map_key = (key.child().clone(), key.outcome().clone());
+            if restored_ledger
+                .insert(map_key.clone(), outcome.clone())
+                .is_some()
+            {
+                return Err(RuntimeError::conflict(
+                    "duplicate protected child outcome identity",
+                ));
+            }
+            let is_ready = ready_projection.as_ref().map_or_else(
+                || !outcome_cursor.contains(&key),
+                |ready| ready.contains(&key) && !outcome_cursor.contains(&key),
+            );
+            if is_ready && restored_outcomes.insert(map_key, outcome).is_some() {
+                return Err(RuntimeError::conflict(
+                    "duplicate protected child delivery identity",
+                ));
+            }
+        }
+        if persisted
+            .cursor
+            .consumed()
+            .iter()
+            .any(|key| !restored_ledger.contains_key(&(key.child().clone(), key.outcome().clone())))
+        {
+            return Err(RuntimeError::conflict(
+                "child outcome cursor references an outcome missing from the ledger",
+            ));
+        }
+        if let Some(ready) = ready_projection {
+            if ready.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(RuntimeError::conflict(
+                    "protected child delivery identities must be sorted and unique",
+                ));
+            }
+            if ready.iter().any(|key| {
+                !restored_ledger.contains_key(&(key.child().clone(), key.outcome().clone()))
+            }) {
+                return Err(RuntimeError::conflict(
+                    "protected child delivery identity has no ledger outcome",
+                ));
+            }
+            if ready.iter().any(|key| outcome_cursor.contains(key)) {
+                return Err(RuntimeError::conflict(
+                    "protected child delivery identity is already consumed",
+                ));
+            }
+        }
+    }
+    Ok(RestoredOutcomes {
+        ready: restored_outcomes,
+        ledger: restored_ledger,
+        cursor: outcome_cursor,
+        revision: outcome_state_revision,
+    })
 }
 
 /// Validates the protected idempotency key and its exact outcome as one
@@ -1186,6 +1189,25 @@ impl Drop for PendingChildOutcomeAdmission {
 
 /// Transferred artifacts listed per outcome before the rest are summarized.
 const MAX_LISTED_CHILD_ARTIFACTS: usize = 32;
+
+/// Both the idle continuation and a serving-turn message carry the same
+/// sensitive host instruction, including its source-specific content bound.
+pub(super) fn child_completion_input(
+    outcomes: &[(ChildOutcomeKey, ChildTaskOutcome)],
+    inline_budget: usize,
+    id: String,
+) -> Result<InternalTurnInput, RuntimeError> {
+    InternalTurnInput::new(
+        child_completion_content(outcomes, inline_budget),
+        InternalTurnSource {
+            kind: CHILD_COMPLETION_SOURCE_KIND.to_owned(),
+            id,
+            revision: RegistryRevision::new("delegation-child-completion-1"),
+            sensitivity: InternalTurnSensitivity::Sensitive,
+            goal: None,
+        },
+    )
+}
 
 /// Builds one delivery for a ready batch. Replies are inlined whole, in
 /// batch order, while they fit `inline_budget` bytes; a reply that does not

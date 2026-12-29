@@ -1225,6 +1225,7 @@ struct TurnMachine {
     turn_id: TurnId,
     acceptance: Option<Arc<TurnAcceptance>>,
     checkpoint: Option<agent_runtime_core::checkpoint::JournalCheckpoint>,
+    child_delivery: crate::delegation::TurnDelivery,
     /// An ordinary-only hard intent whose successor still needs publication.
     ordinary_lcm_intent_saved: bool,
     /// This turn crossed an ordinary hard-admission durability barrier.

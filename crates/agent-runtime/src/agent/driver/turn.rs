@@ -40,6 +40,7 @@ impl TurnMachine {
             turn_id,
             acceptance,
             checkpoint: None,
+            child_delivery: Default::default(),
             ordinary_lcm_intent_saved: false,
             ordinary_lcm_hard_admitted: false,
             #[cfg(feature = "external-agent")]
@@ -79,6 +80,11 @@ impl TurnMachine {
             steer_mailbox,
             turn_id,
             acceptance: None,
+            child_delivery: crate::delegation::TurnDelivery::restore(
+                restored
+                    .snapshot()
+                    .extension(crate::delegation::TURN_DELIVERY_NAMESPACE),
+            )?,
             checkpoint: Some(restored),
             ordinary_lcm_intent_saved: false,
             ordinary_lcm_hard_admitted: false,
@@ -97,6 +103,14 @@ impl TurnMachine {
             agent_runtime_core::journal::profile::enter_sync("rt.runtime.capture_snapshot");
         let mut state = self.state.lock().expect("session state poisoned");
         let mut extensions = self.execution.snapshot_extension_state_for_journal(true);
+        if !include_manifests {
+            if let Some(delivery) = self.child_delivery.checkpoint()? {
+                extensions.insert(
+                    crate::delegation::TURN_DELIVERY_NAMESPACE.to_owned(),
+                    Arc::new(delivery),
+                );
+            }
+        }
         extensions.remove(super::fallback::ROUTE_STATE_NAMESPACE);
         if self.fallback_index > 0 {
             let profile = self.driver.planner(&self.execution).profile();
@@ -239,16 +253,58 @@ impl TurnMachine {
         }
     }
 
-    pub(super) async fn commit_tool_boundary_steers(
+    pub(super) async fn commit_tool_boundary(
         &mut self,
         next_step: u32,
     ) -> Result<(), RuntimeError> {
+        if let Some(budget) = self.child_delivery.inline_bytes {
+            Box::pin(self.deliver_ready_children(next_step, budget)).await?;
+        }
         let entries = self
             .steer_mailbox
             .as_ref()
             .map(|mailbox| mailbox.drain_open())
             .unwrap_or_default();
         self.commit_steers_for_planning(entries, next_step).await
+    }
+
+    /// Only completed tool exchanges reach this fence. A final answer,
+    /// local action or external backend dispatch never opens it.
+    async fn deliver_ready_children(
+        &mut self,
+        step: u32,
+        budget: usize,
+    ) -> Result<(), RuntimeError> {
+        if self.cancel.is_cancelled()
+            || self
+                .driver
+                .config
+                .max_tool_steps
+                .is_some_and(|max| step >= max)
+        {
+            return Ok(());
+        }
+        let execution = self.execution.clone();
+        let gate = tokio::select! {
+            gate = execution.child_delivery.catalog_save_gate.lock() => gate,
+            _ = self.cancel.cancelled() => return Ok(()),
+        };
+        let Some((message, keys)) = execution.child_delivery.ready_message(
+            &execution,
+            self.emitter.session(),
+            step,
+            budget,
+        )?
+        else {
+            return Ok(());
+        };
+        let deadline = self.checkpoint.as_ref().expect("accepted turn").deadline;
+        if self.cancel.is_cancelled() || deadline.is_expired(self.driver.clock.as_ref()) {
+            return Ok(());
+        }
+        self.child_delivery.delivered = keys.iter().map(|key| key.child().clone()).collect();
+        self.commit_delivery(TurnState::Planning { step }, message, keys, gate)
+            .await
     }
 
     pub(super) async fn resume_after_tool_boundary(
@@ -263,7 +319,7 @@ impl TurnMachine {
                 .await;
             return;
         }
-        if let Err(error) = self.commit_tool_boundary_steers(next_step).await {
+        if let Err(error) = self.commit_tool_boundary(next_step).await {
             self.emit_non_durable_failure(error, visible_output);
             return;
         }
@@ -950,6 +1006,57 @@ impl TurnMachine {
             .await;
     }
 
+    /// As with ToolCallCompleted, the checkpoint watermark precedes the
+    /// event. Only this Planning revision needs to republish it on recovery.
+    pub(super) fn emit_child_delivery(&mut self) {
+        let children = std::mem::take(&mut self.child_delivery.delivered);
+        if !children.is_empty() {
+            self.emitter.emit(
+                Some(self.turn_id.clone()),
+                RuntimeEvent::ChildOutcomesDelivered { children },
+            );
+        }
+    }
+
+    /// Stage both sides on the private checkpoint view. Neither ordinary
+    /// snapshots nor the live ready queue can see a speculative withdrawal.
+    async fn commit_delivery(
+        &mut self,
+        next: TurnState,
+        message: Message,
+        keys: Vec<crate::delegation::ChildOutcomeKey>,
+        gate: tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<(), RuntimeError> {
+        use crate::delegation::CHILD_OUTCOME_CURSOR_NAMESPACE;
+        let view = self.capture_view(false)?;
+        let projection = crate::delegation::withdrawn_state(
+            view.extension(CHILD_OUTCOME_CURSOR_NAMESPACE),
+            &keys,
+        )?;
+        let mut mutation = view.mutation();
+        mutation.append_history([message.clone()]);
+        if let Some(state) = &projection {
+            mutation.set_extension_shared(CHILD_OUTCOME_CURSOR_NAMESPACE.to_owned(), state.clone());
+        }
+        let staged = mutation.finish(view.identity().clone(), view.updated())?;
+        self.transition_with_view(next, staged).await?;
+        let coordinator = {
+            let mut state = self.state.lock().expect("session state poisoned");
+            state.append_history([message]);
+            self.execution
+                .child_delivery
+                .publish(&self.execution, projection, &keys)
+        };
+        drop(gate);
+        self.emit_child_delivery();
+        // The protected commit is authoritative even if the ordinary mirror
+        // fails. Use the normal catalog save and its error/retry reporting.
+        if let Some(coordinator) = coordinator {
+            let _ = coordinator.persist_catalog().await;
+        }
+        Ok(())
+    }
+
     pub(super) async fn commit_tool_result(
         &mut self,
         request_id: &RequestId,
@@ -959,41 +1066,39 @@ impl TurnMachine {
         step: u32,
         block: ToolResultBlock,
     ) -> Result<(), RuntimeError> {
-        self.state
-            .lock()
-            .expect("session state poisoned")
-            .append_history([Message::tool_result(block.clone())]);
+        let hooks = std::mem::take(&mut self.child_delivery.acknowledgements);
         completed.push(block.clone());
-
-        let transition = self
-            .transition(TurnState::ExecutingTools {
-                request_id: request_id.clone(),
-                source_calls: source_calls.to_vec(),
-                slots: slots.to_vec(),
-                completed: completed.clone(),
-                step,
-            })
-            .await;
-        if let Err(error) = transition {
-            completed.pop();
-            let removed = self
-                .state
+        let next = TurnState::ExecutingTools {
+            request_id: request_id.clone(),
+            source_calls: source_calls.to_vec(),
+            slots: slots.to_vec(),
+            completed: completed.clone(),
+            step,
+        };
+        let message = Message::tool_result(block.clone());
+        let transition = if !block.is_error && !hooks.is_empty() {
+            let execution = self.execution.clone();
+            let gate = execution.child_delivery.catalog_save_gate.lock().await;
+            Box::pin(self.commit_delivery(next, message, hooks, gate)).await
+        } else {
+            self.state
                 .lock()
                 .expect("session state poisoned")
-                .pop_history();
-            debug_assert_eq!(removed, Some(Message::tool_result(block)));
-            return Err(error);
-        }
-
-        let hooks = self
-            .execution
-            .take_tool_result_commit_hooks(&self.turn_id, &block.call_id);
-        if !block.is_error {
-            // Awaited so the hook's state is in place before this turn's
-            // next checkpoint captures the session.
-            for hook in hooks {
-                hook().await;
+                .append_history([message]);
+            let result = self.transition(next).await;
+            if result.is_err() {
+                let removed = self
+                    .state
+                    .lock()
+                    .expect("session state poisoned")
+                    .pop_history();
+                debug_assert_eq!(removed, Some(Message::tool_result(block.clone())));
             }
+            result
+        };
+        if let Err(error) = transition {
+            completed.pop();
+            return Err(error);
         }
         self.emitter.emit(
             Some(self.turn_id.clone()),
@@ -1031,6 +1136,12 @@ impl TurnMachine {
         } else {
             None
         };
+        // A recovered ToolOutcomeReady already carries this call's hooks.
+        // Do not replay the invocation or infer a delivery from result text.
+        self.child_delivery.acknowledgements.extend(
+            self.execution
+                .take_tool_result_commit_hooks(&self.turn_id, &call.id),
+        );
         self.transition(TurnState::ToolOutcomeReady {
             request_id: request_id.clone(),
             source_calls: source_calls.to_vec(),
@@ -1143,6 +1254,7 @@ impl TurnMachine {
             Some(ms) => Deadline::after(driver.clock.as_ref(), ms),
             None => Deadline::never(),
         };
+        self.child_delivery.inline_bytes = execution.child_delivery.inline_bytes();
         let accepted_input = input.clone();
         let active_history_start = state
             .lock()
@@ -1219,6 +1331,7 @@ impl TurnMachine {
             .expect("session state poisoned")
             .history()
             .len();
+        self.child_delivery.inline_bytes = execution.child_delivery.inline_bytes();
         execution.begin_internal_turn(
             turn_id,
             active_history_start,
@@ -1349,6 +1462,7 @@ impl TurnMachine {
                     execution.as_ref(),
                     &turn_id,
                     active_history_start,
+                    self.child_delivery.inline_bytes.is_some(),
                     step,
                     &turn_cancel,
                     turn_deadline,
@@ -1811,7 +1925,7 @@ impl TurnMachine {
                         return;
                     }
                     let next_step = step.saturating_add(1);
-                    if let Err(error) = self.commit_tool_boundary_steers(next_step).await {
+                    if let Err(error) = self.commit_tool_boundary(next_step).await {
                         self.emit_non_durable_failure(error, visible_output);
                         return;
                     }

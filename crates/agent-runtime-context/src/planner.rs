@@ -856,9 +856,9 @@ fn first_non_system_index(fragments: &[ContextFragment]) -> Option<usize> {
 /// The tail-lane notes in the system run that closes `fragments`, in
 /// canonical order: what an in-place adapter renders after the newest
 /// message. Empty when the request does not close with a system run after a
-/// non-system message, or when that run also holds a system message from
-/// another lane: the run renders as one message, so a copy of only part of
-/// it would not repeat the bytes the model read.
+/// non-system message or includes other movable material. Required messages
+/// anchored in the active conversation (e.g. a child delivery) already stay
+/// before the response. The ledger need only repeat the tail after them.
 pub fn closing_notes(fragments: &[ContextFragment]) -> Vec<&ContextFragment> {
     let mut ordered: Vec<&ContextFragment> = fragments.iter().collect();
     ordered.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
@@ -883,6 +883,12 @@ pub fn closing_notes(fragments: &[ContextFragment]) -> Vec<&ContextFragment> {
         .iter()
         .copied()
         .filter(|fragment| rendered_role(fragment) == Some(Role::System))
+        .skip_while(|fragment| {
+            fragment.position.lane == crate::fragment::ContextLane::Conversation
+                && fragment.is_required()
+                && (fragment.cache_class == crate::fragment::CacheClass::Ephemeral
+                    || fragment.kind == FragmentKind::Continuation)
+        })
         .collect();
     if run
         .iter()

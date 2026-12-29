@@ -322,6 +322,7 @@ impl TurnMachine {
                 }
             }
             TurnState::Planning { step } => {
+                self.emit_child_delivery();
                 boxed(|| {
                     self.run_loop(
                         checkpoint.active_history_start,
@@ -1011,7 +1012,7 @@ impl TurnMachine {
                     return;
                 }
                 let next_step = step.saturating_add(1);
-                if let Err(error) = self.commit_tool_boundary_steers(next_step).await {
+                if let Err(error) = self.commit_tool_boundary(next_step).await {
                     self.emit_non_durable_failure(error, visible_output);
                     return;
                 }

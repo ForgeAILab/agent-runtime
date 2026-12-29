@@ -9,6 +9,12 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ### Added
 
+- Set `DelegationConfig::deliver_during_turn` to `true` to append ready child
+  outcomes after a provider tool step. `RuntimeEvent::ChildOutcomesDelivered`
+  names the children on the serving turn. The message and its withdrawal from
+  automatic delivery share a checkpoint. The default is `false`; keep the
+  idle admission worker for outcomes that miss the last tool boundary.
+
 - `RetryPolicy::offline_wait_ms` lets a turn wait out a lost connection after
   ordinary attempts run out. The window starts at the first connection failure
   and defaults to zero. Transports can mark DNS and connect failures with
@@ -19,6 +25,10 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ### Changed
 
+- **Breaking:** Event schema 18 adds `ChildOutcomesDelivered { children }`.
+  Update exhaustive matches; older journals remain readable. Full
+  `DelegationConfig` literals need `deliver_during_turn: false` to retain
+  idle-only delivery.
 - **Breaking:** Full `RetryPolicy` and `ProviderError` struct literals need
   `offline_wait_ms: 0` and `endpoint_reached: None`, respectively, to keep the
   previous behavior.

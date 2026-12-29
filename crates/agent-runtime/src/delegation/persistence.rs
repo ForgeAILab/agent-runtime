@@ -774,7 +774,7 @@ impl DelegationCoordinator {
         self.persist_catalog().await
     }
 
-    pub(super) async fn persist_catalog(&self) -> Result<(), RuntimeError> {
+    pub(crate) async fn persist_catalog(&self) -> Result<(), RuntimeError> {
         // Ephemeral children have no recoverable child session or checkpoint.
         // Their in-memory outcomes remain available to the current process,
         // but must never be written into the durable parent extension state:
@@ -784,7 +784,15 @@ impl DelegationCoordinator {
             return Ok(());
         }
         loop {
-            let _gate = self.inner.catalog_save_gate.lock().await;
+            let _gate = self
+                .inner
+                .parent
+                .inner()
+                .execution
+                .child_delivery
+                .catalog_save_gate
+                .lock()
+                .await;
             let admission_changed = self.inner.outcome_admission_changed.notified();
             tokio::pin!(admission_changed);
             admission_changed.as_mut().enable();

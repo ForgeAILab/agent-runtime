@@ -678,6 +678,15 @@ impl RunPlanner {
         };
         let mut latest: BTreeMap<FragmentId, (FragmentId, Fingerprint)> = BTreeMap::new();
         let mut placed = Vec::new();
+        // A pinned internal instruction shares its first response's
+        // sequence. Public notes still belong *after* the instruction.
+        let pinned = fragments
+            .iter()
+            .find(|fragment| {
+                fragment.position.lane == ContextLane::Conversation
+                    && fragment.kind == FragmentKind::Continuation
+            })
+            .map(|fragment| fragment.position);
         for entry in entries {
             // The note follows the message before its response; both must be
             // in this view.
@@ -694,6 +703,11 @@ impl RunPlanner {
                 response.cache_class,
                 response.requirement,
             );
+            let (sequence, priority) = if pinned == Some(response.position) {
+                (entry.position, -1)
+            } else {
+                (entry.position - 1, entry.position as i32)
+            };
             for (index, note) in entry.notes.iter().enumerate() {
                 let id = format!("{SENT_NOTE_ID_PREFIX}:{}:{index:04}", entry.position);
                 let mut fragment = ContextFragment::new(
@@ -708,11 +722,9 @@ impl RunPlanner {
                 )
                 .with_position(ContextPosition::new(
                     ContextLane::Conversation,
-                    (entry.position - 1) as u64,
+                    sequence as u64,
                 ))
-                // After the message before the response (its priority is its
-                // index) and ahead of the response's own sequence.
-                .with_priority(entry.position as i32)
+                .with_priority(priority)
                 .with_cache_class(class)
                 .with_sensitivity(Sensitivity::Public);
                 if let Some(group) = &group {
@@ -1298,6 +1310,13 @@ impl RunPlanner {
                         .unwrap_or_else(|| "preamble".to_owned())
                 ))
             });
+            // A serving-turn system message may contain protected child
+            // replies. It is history, never a public tail note or a turn start.
+            let sensitivity = if message.role == Role::System && is_active_continuation {
+                Sensitivity::Sensitive
+            } else {
+                Sensitivity::Internal
+            };
             let revision = RegistryRevision::from_content(message.joined_text());
             let fragment = ContextFragment::new(
                 format!("history:{absolute_index}"),
@@ -1306,6 +1325,7 @@ impl RunPlanner {
                 revision,
                 FragmentContent::Message(message),
             )
+            .with_sensitivity(sensitivity)
             .with_priority(absolute_index as i32)
             .with_position(ContextPosition::new(
                 ContextLane::Conversation,

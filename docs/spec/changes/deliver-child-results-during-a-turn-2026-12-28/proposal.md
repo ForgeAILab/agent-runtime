@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-29T03:59:24Z
-updated_at: 2026-12-29T03:59:24Z
+updated_at: 2026-12-29T04:38:28Z
 ---
 
 # Proposal: Deliver a child's result while the parent is working

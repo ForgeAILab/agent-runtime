@@ -9,6 +9,8 @@ include!("support.rs");
 
 mod authorization;
 mod durable_recovery;
+#[cfg(test)]
+mod during_turn;
 mod history;
 mod lifecycle;
 mod limit_outcome;

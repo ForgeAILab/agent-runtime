@@ -392,6 +392,7 @@ impl Driver {
         execution: &SessionExecutionContext,
         turn_id: &TurnId,
         active_history_start: usize,
+        pin_internal_input: bool,
         step: u32,
         cancel: &Cancellation,
         deadline: Deadline,
@@ -506,18 +507,27 @@ impl Driver {
                     InternalTurnSensitivity::Public => Sensitivity::Public,
                     InternalTurnSensitivity::Sensitive => Sensitivity::Sensitive,
                 };
-                contributed.push(
-                    ContextFragment::new(
-                        format!("internal-turn:{}", turn_id.as_str()),
-                        FragmentKind::Continuation,
-                        FragmentSource::Host,
-                        RegistryRevision::from_content(rendered.as_bytes()),
-                        FragmentContent::Text(rendered),
-                    )
-                    .with_position(ContextPosition::new(ContextLane::TailContext, 0))
-                    .with_cache_class(CacheClass::NoCache)
-                    .with_sensitivity(sensitivity),
-                );
+                let mut fragment = ContextFragment::new(
+                    format!("internal-turn:{}", turn_id.as_str()),
+                    FragmentKind::Continuation,
+                    FragmentSource::Host,
+                    RegistryRevision::from_content(rendered.as_bytes()),
+                    FragmentContent::Text(rendered),
+                )
+                .with_position(ContextPosition::new(ContextLane::TailContext, 0))
+                .with_cache_class(CacheClass::NoCache)
+                .with_sensitivity(sensitivity);
+                if pin_internal_input {
+                    // Keep the original instruction before this turn's first
+                    // response, not after each newly delivered child result.
+                    fragment = fragment
+                        .with_position(ContextPosition::new(
+                            ContextLane::Conversation,
+                            active_history_start as u64,
+                        ))
+                        .with_priority(i32::MIN);
+                }
+                contributed.push(fragment);
             }
 
             // An advanced semantic projection is a prefix rebuild. Replaying

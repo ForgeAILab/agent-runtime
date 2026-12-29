@@ -122,6 +122,17 @@ impl DelegationCoordinator {
         }
         let handle = self.bind_child(child, false).await?.0;
         let (handle, status_tx, previous_status, cleared, cleared_ready) = {
+            // Do not take a rollback copy of a batch currently committing in
+            // the parent: a failed follow-up could otherwise resurrect it.
+            let _save = self
+                .inner
+                .parent
+                .inner()
+                .execution
+                .child_delivery
+                .catalog_save_gate
+                .lock()
+                .await;
             let _admission = self
                 .inner
                 .outcome_admission_gate

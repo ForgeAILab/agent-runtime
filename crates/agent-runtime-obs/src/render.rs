@@ -72,6 +72,7 @@ pub fn event_type(payload: &RuntimeEvent) -> &'static str {
         RuntimeEvent::ChildSpawned { .. } => "child_spawned",
         RuntimeEvent::ChildProgress { .. } => "child_progress",
         RuntimeEvent::ChildNeedsInput { .. } => "child_needs_input",
+        RuntimeEvent::ChildOutcomesDelivered { .. } => "child_outcomes_delivered",
         RuntimeEvent::ChildCompleted { .. } => "child_completed",
         RuntimeEvent::ChildLimitReached { .. } => "child_limit_reached",
         RuntimeEvent::ChildStopped { .. } => "child_stopped",
@@ -571,6 +572,14 @@ fn summary(payload: &RuntimeEvent) -> String {
                 question_ids.len()
             )
         }
+        RuntimeEvent::ChildOutcomesDelivered { children } => format!(
+            "child_outcomes_delivered children={}",
+            children
+                .iter()
+                .map(|child| child.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         RuntimeEvent::ChildCompleted { child, result } => {
             format!("child_completed child={child} {}", clip(result, 200))
         }

@@ -424,6 +424,11 @@ pub struct DelegationConfig {
     /// that does not fit is delivered as an excerpt and a reference to its
     /// stored copy; size never refuses a delivery.
     pub delivery_inline_bytes: usize,
+    /// Append ready outcomes after a provider tool step, before the same
+    /// turn's next request. Off by default. An interrupted turn resumes with
+    /// its recorded setting and inline budget, even before the host rebinds
+    /// the coordinator. Idle delivery is still host-driven.
+    pub deliver_during_turn: bool,
 }
 
 impl Default for DelegationConfig {
@@ -436,6 +441,7 @@ impl Default for DelegationConfig {
             wait_default: DEFAULT_DELEGATION_WAIT,
             wait_max: HARD_MAX_DELEGATION_WAIT,
             delivery_inline_bytes: DEFAULT_CHILD_DELIVERY_INLINE_BYTES,
+            deliver_during_turn: false,
         }
     }
 }
@@ -1113,7 +1119,6 @@ pub(super) struct CoordinatorInner {
     pub(super) returned_inputs_changed: Notify,
     pub(super) next_child: AtomicU64,
     pub(super) bind_gate: tokio::sync::Mutex<()>,
-    pub(super) catalog_save_gate: tokio::sync::Mutex<()>,
 }
 
 impl Drop for CoordinatorInner {

@@ -40,12 +40,9 @@ const RETURNED_INTERACTION_STATE_REVISION: &str = "returned-interaction-1";
 pub(crate) const ARTIFACT_REFERENCES_STATE_NAMESPACE: &str = "agent-runtime.artifact-references";
 const ARTIFACT_REFERENCES_STATE_REVISION: &str = "artifact-references-1";
 
-/// Runs once, and is awaited by the turn, after one tool call's non-error
-/// result has entered canonical history and its turn checkpoint committed.
-/// Dropped without running when the result is an error or the turn ends
-/// first.
-pub(crate) type ToolResultCommitHook =
-    Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, ()> + Send>;
+/// A serving-turn commit hook is data rather than a closure so the exact
+/// acknowledgement can travel with a recoverable raw tool outcome.
+pub(crate) type ToolResultCommitHook = crate::delegation::ChildOutcomeKey;
 
 /// Hooks waiting on tool results of the serving turn, keyed by call.
 #[derive(Default)]
@@ -106,6 +103,8 @@ pub struct SessionExecutionContext {
     pub(crate) persist_gate: Arc<AsyncMutex<()>>,
     /// The currently serving turn, if any.
     pub(crate) current_turn: Mutex<Option<ActiveTurn>>,
+    /// Coordinator binding and its catalog/checkpoint serialization boundary.
+    pub(crate) child_delivery: crate::delegation::ChildDelivery,
     /// Hooks waiting for one tool result of the serving turn to commit.
     /// Always locked after `current_turn` so a hook cannot be registered for
     /// a turn whose `clear_turn` has already drained them.
@@ -158,6 +157,9 @@ impl SessionExecutionContext {
         abilities: Option<SessionAbilities>,
         persistence: Arc<SessionPersistence>,
     ) -> Result<Self, RuntimeError> {
+        // This protected overlay belongs only to the interrupted machine,
+        // never to ordinary saves or subsequent turns.
+        extension_state.remove(crate::delegation::TURN_DELIVERY_NAMESPACE);
         let returned_interaction = take_returned_interaction_state(&mut extension_state)?;
         let artifacts = restore_artifact_references(&extension_state, session)?;
         Ok(Self {
@@ -172,6 +174,7 @@ impl SessionExecutionContext {
             staged_extension_state: Mutex::new(Default::default()),
             persist_gate: Arc::new(AsyncMutex::new(())),
             current_turn: Mutex::new(None),
+            child_delivery: Default::default(),
             tool_result_commit_hooks: Mutex::new(ToolResultCommitHooks::default()),
             completed_turns: Mutex::new(BTreeMap::new()),
             interaction_disposition,
@@ -292,8 +295,7 @@ impl SessionExecutionContext {
         Ok(())
     }
 
-    /// Removes every hook waiting on `call` in `turn`, once its result block
-    /// committed.
+    /// Moves hooks for `call` into its protected tool-outcome checkpoint.
     pub(crate) fn take_tool_result_commit_hooks(
         &self,
         turn: &TurnId,

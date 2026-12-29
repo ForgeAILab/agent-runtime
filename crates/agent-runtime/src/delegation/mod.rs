@@ -118,6 +118,7 @@ pub const CHILD_REPLY_ARTIFACT_PURPOSE: &str = "delegation.child-reply";
 /// adapters, and policy composition — the coordinator then applies the
 /// spec's tool-view scope and strips delegation-management tools.
 mod coordinator;
+mod delivery;
 mod history;
 mod lifecycle;
 mod monitor;
@@ -128,6 +129,7 @@ mod steering;
 mod types;
 
 pub use crate::runtime::transcript::ChildHistoryObservation;
+pub(crate) use delivery::{ChildDelivery, TURN_DELIVERY_NAMESPACE, TurnDelivery, withdrawn_state};
 pub use history::{ChildHistorySnapshot, ChildHistorySubscription};
 use monitor::*;
 use persistence::*;
