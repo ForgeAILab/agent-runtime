@@ -12,6 +12,10 @@ use agent_runtime_core::provider::{ProviderError, ProviderErrorKind};
 /// The floor delay applied to rate-limit retries, mirroring the donor.
 const RATE_LIMIT_FLOOR_MS: u64 = 2_000;
 
+/// The longest gap between tries while waiting for a connection: a returning
+/// network is noticed within a minute.
+const OFFLINE_MAX_BACKOFF_MS: u64 = 60_000;
+
 /// A retry policy for provider attempts.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
@@ -19,7 +23,7 @@ pub struct RetryPolicy {
     pub max_attempts: u32,
     /// The initial backoff, doubled each attempt.
     pub initial_backoff_ms: u64,
-    /// A cap on the computed backoff and the interval between offline retries.
+    /// A cap on the computed backoff. Offline retries start from it.
     pub max_backoff_ms: u64,
     /// Time from the first confirmed connection failure during which a
     /// request may retry beyond `max_attempts`. Ordinary attempts count
@@ -63,6 +67,15 @@ impl RetryPolicy {
     /// Whether another ordinary attempt is allowed after `attempt_index` (0-based).
     pub fn allows_retry(&self, attempt_index: u32) -> bool {
         attempt_index.saturating_add(1) < self.max_attempts
+    }
+
+    /// The backoff before a try beyond the ordinary budget, where `extra`
+    /// counts those tries from zero. It keeps doubling from the ordinary cap
+    /// to one minute.
+    pub fn offline_backoff_ms(&self, extra: u32) -> u64 {
+        self.max_backoff_ms
+            .saturating_mul(2u64.saturating_pow(extra))
+            .min(OFFLINE_MAX_BACKOFF_MS.max(self.max_backoff_ms))
     }
 
     /// The backoff before the attempt following `attempt_index`.
@@ -137,6 +150,19 @@ mod tests {
         assert!(is_retryable(&e));
         let bad = ProviderError::new(ProviderErrorKind::BadRequest, "nope");
         assert!(!is_retryable(&bad));
+    }
+
+    #[test]
+    fn offline_tries_back_off_from_the_ordinary_cap_to_a_minute() {
+        let gaps = |max_backoff_ms| {
+            let policy = RetryPolicy {
+                max_backoff_ms,
+                ..RetryPolicy::default()
+            };
+            [0, 1, 2, 3, u32::MAX].map(|extra| policy.offline_backoff_ms(extra))
+        };
+        assert_eq!(gaps(15_000), [15_000, 30_000, 60_000, 60_000, 60_000]);
+        assert_eq!(gaps(90_000), [90_000; 5]);
     }
 
     #[test]

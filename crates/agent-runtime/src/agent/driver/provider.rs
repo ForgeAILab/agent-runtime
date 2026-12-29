@@ -1659,7 +1659,10 @@ impl Driver {
                 } else if ordinary_retryable && retry_budget_available {
                     Some(retry.backoff_ms(attempt_index, &perr))
                 } else {
-                    offline_retry.map(|_| retry.max_backoff_ms)
+                    let extra = attempt_index
+                        .saturating_add(1)
+                        .saturating_sub(retry.max_attempts);
+                    offline_retry.map(|_| retry.offline_backoff_ms(extra))
                 };
                 if let (Some(delay), Some(remaining)) =
                     (wait_ms, startup.remaining(self.clock.as_ref()))

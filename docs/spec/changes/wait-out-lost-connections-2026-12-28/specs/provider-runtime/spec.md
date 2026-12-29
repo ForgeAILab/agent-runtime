@@ -4,8 +4,9 @@
 
 A host SHALL be able to set how long a request may wait for an unreachable
 endpoint. Once ordinary attempts are used up, the runtime SHALL keep retrying a
-request that failed before the endpoint answered, at the retry policy's capped
-delay, until the configured time has passed since the request's first such failure.
+request that failed before the endpoint answered, until the configured time has
+passed since the request's first such failure. The delay between those tries SHALL
+double from the retry policy's cap up to one minute.
 The wait MUST end at once on cancellation and MUST NOT outlast the turn's deadline
 or a first-response limit. An error the endpoint returned, and a failure after the
 response produced output, MUST NOT use this wait. Each retry SHALL be reported like

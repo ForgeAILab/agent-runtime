@@ -112,10 +112,11 @@ fn assert_exhausted(events: &[RuntimeEvent], kind: ProviderErrorKind) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn connection_returns_after_five_minutes_with_each_wait_reported() {
+async fn connection_returns_after_minutes_with_each_growing_wait_reported() {
     // A wrapper raises the ordinary delays. Even its larger hints cannot
-    // push out a connection probe beyond the thirty-second cap.
-    let mut script = vec![failure(offline().retry_after(90_000)); 10];
+    // push out a connection probe beyond the ordinary cap, from which the
+    // extra tries back off to one minute.
+    let mut script = vec![failure(offline().retry_after(90_000)); 7];
     script.push(ScriptedStream::new(vec![
         ProviderStreamEvent::TextDelta {
             text: "back online".into(),
@@ -126,9 +127,10 @@ async fn connection_returns_after_five_minutes_with_each_wait_reported() {
     ]));
     let start = Instant::now();
     let events = run(builder(script, policy())).await;
-    assert_eq!(start.elapsed(), Duration::from_secs(300));
+    assert_eq!(start.elapsed(), Duration::from_secs(330));
     let mut expected = vec![(Some(3), Some(30_000)); 2];
-    expected.extend([(None, Some(30_000)); 8]);
+    expected.push((None, Some(30_000)));
+    expected.extend([(None, Some(60_000)); 4]);
     expected.push((None, None));
     assert_eq!(reports(&events), expected);
     assert!(
@@ -169,7 +171,6 @@ async fn outage_expires_from_first_connection_failure_not_first_attempt_or_exhau
         [
             (Some(3), Some(7_000)),
             (Some(3), Some(1_000)),
-            (None, Some(30_000)),
             (None, Some(30_000)),
             (None, None),
         ]

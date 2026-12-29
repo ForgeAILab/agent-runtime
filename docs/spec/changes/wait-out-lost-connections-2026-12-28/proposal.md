@@ -16,8 +16,8 @@ network is down for longer than that, the turn ends and unattended work stops. O
 ## What Changes
 
 - `RetryPolicy` gains `offline_wait_ms`. After the ordinary attempts are used up,
-  a request that could not reach the endpoint keeps being retried at the capped
-  delay until that much time has passed since its first failure.
+  a request that could not reach the endpoint keeps being retried, backing off to
+  one minute, until that much time has passed since its first failure.
 - The default is zero, so hosts that do not set it behave as before.
 
 ## Not Included
