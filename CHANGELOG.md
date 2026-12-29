@@ -18,6 +18,13 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ### Changed
 
+- **Breaking:** `ImageWindow` literals now need `high` and `max_bytes`.
+  Set `high` above twice `inline` to replace older images less often and
+  preserve more of the cached prefix. Reaching either `high` images or
+  `max_bytes` encoded URL bytes (including data URL headers) keeps the newest
+  `inline` images. The newest user message remains exempt. `ImageWindow::new(n)`
+  leaves both marks unset, preserving the old behavior and serialized form.
+
 - **Breaking:** `ContentPart::Audio { url, duration_seconds, transcript }`
   requires an arm in exhaustive matches. Old journals remain readable.
 

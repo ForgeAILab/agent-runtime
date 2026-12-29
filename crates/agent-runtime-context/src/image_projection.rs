@@ -4,7 +4,7 @@
 //! dimensions are memoized per URL, and image payloads are decoded only far
 //! enough to read their headers; nothing here fetches a remote URL.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use agent_runtime_core::content::{ContentPart, Role};
 use base64::Engine;
@@ -15,15 +15,85 @@ use sha2::{Digest, Sha256};
 use crate::fragment::{ContextFragment, FragmentContent, FragmentKind};
 
 /// The stepped window for images outside the newest end-user message.
-///
-/// Zero is treated as one, including values supplied by struct literals or
-/// deserialization. The window retains between `inline` and `2 * inline - 1`
-/// counted images once history contains at least `inline` images.
+/// Reaching either mark keeps just the newest `inline` images, which count
+/// toward the next move. No window state is saved between requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageWindow {
-    /// The minimum number of counted images retained at each window advance.
+    /// Number of images to keep at each move. Zero is treated as one.
     #[serde(default = "minimum_inline")]
     pub inline: u32,
+    /// Count that triggers a move. Defaults to twice `inline`, minimum `inline + 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<u32>,
+    /// Trigger a move at this many UTF-8 bytes of encoded image URLs, including
+    /// data URL headers. Never drops below `inline`, even for oversized images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<usize>,
+}
+
+impl ImageWindow {
+    /// The original window, advancing by `inline` images with no byte trigger.
+    pub const fn new(inline: u32) -> Self {
+        Self {
+            inline,
+            high: None,
+            max_bytes: None,
+        }
+    }
+
+    fn high(self) -> u64 {
+        let inline = u64::from(self.inline.max(1));
+        self.high
+            .map_or(2 * inline, |high| u64::from(high).max(inline + 1))
+    }
+
+    pub(crate) fn revision(self) -> String {
+        let mut revision = self.inline.max(1).to_string();
+        if self.high.is_some() {
+            revision.push_str(&format!(",high={}", self.high()));
+        }
+        if let Some(limit) = self.max_bytes {
+            revision.push_str(&format!(",max_bytes={limit}"));
+        }
+        revision
+    }
+
+    /// Replay each arrival in projection order, even within one tool result.
+    /// Only a byte-triggered window needs to track individual URL lengths.
+    fn cutoff(self, fragments: &[ContextFragment], newest_user: Option<usize>) -> usize {
+        let inline = self.inline.max(1) as usize;
+        let high = self.high();
+        let mut cutoff = 0;
+        let mut retained = 0;
+        let mut sizes = VecDeque::new();
+        let mut bytes = 0;
+        for (index, fragment) in fragments.iter().enumerate() {
+            if Some(index) == newest_user {
+                continue;
+            }
+            let FragmentContent::Message(message) = &fragment.content else {
+                continue;
+            };
+            visit_images(&message.content, &mut |size| {
+                retained += 1;
+                if self.max_bytes.is_some() {
+                    sizes.push_back(size);
+                    bytes += size;
+                }
+                if retained > inline
+                    && (retained as u64 >= high
+                        || self.max_bytes.is_some_and(|limit| bytes >= limit))
+                {
+                    cutoff += retained - inline;
+                    retained = inline;
+                    while sizes.len() > inline {
+                        bytes -= sizes.pop_front().unwrap();
+                    }
+                }
+            });
+        }
+        cutoff
+    }
 }
 
 fn minimum_inline() -> u32 {
@@ -73,17 +143,10 @@ pub(crate) fn project_fragments(
             FragmentContent::Text(_) => fragment.kind == FragmentKind::UserInput,
             FragmentContent::Tool(_) => false,
         });
-    let total = fragments
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| Some(*index) != newest_user)
-        .map(|(_, fragment)| match &fragment.content {
-            FragmentContent::Message(message) => count_images(&message.content),
-            _ => 0,
-        })
-        .fold(0usize, usize::saturating_add);
-    let k = window.map_or(1, |window| window.inline.max(1) as usize);
-    let cutoff = k * (total.saturating_sub(k) / k);
+    let cutoff = match window {
+        Some(window) if accepts_images => window.cutoff(fragments, newest_user),
+        _ => 0,
+    };
     let mut index = 0usize;
     let mut memo = HashMap::new();
     for (message_index, fragment) in fragments.iter_mut().enumerate() {
@@ -109,14 +172,14 @@ pub(crate) fn project_fragments(
     report
 }
 
-fn count_images(parts: &[ContentPart]) -> usize {
-    parts.iter().fold(0usize, |count, part| {
-        count.saturating_add(match part {
-            ContentPart::Image { .. } => 1,
-            ContentPart::ToolResult(result) => count_images(&result.content),
-            _ => 0,
-        })
-    })
+fn visit_images(parts: &[ContentPart], visit: &mut impl FnMut(usize)) {
+    for part in parts {
+        match part {
+            ContentPart::Image { url, .. } => visit(url.len()),
+            ContentPart::ToolResult(result) => visit_images(&result.content, visit),
+            _ => {}
+        }
+    }
 }
 
 fn project_parts(
@@ -356,6 +419,12 @@ mod tests {
     use agent_runtime_core::ids::ToolCallId;
     use agent_runtime_registry::RegistryRevision;
 
+    fn count_images(parts: &[ContentPart]) -> usize {
+        let mut count = 0;
+        visit_images(parts, &mut |_| count += 1);
+        count
+    }
+
     fn image(url: &str) -> ContentPart {
         ContentPart::Image {
             url: url.into(),
@@ -430,7 +499,7 @@ mod tests {
                 },
             ),
         ];
-        let report = project_fragments(&mut fragments, false, Some(ImageWindow { inline: 3 }));
+        let report = project_fragments(&mut fragments, false, Some(ImageWindow::new(3)));
         assert_eq!(
             report,
             ImageProjectionReport {
@@ -481,7 +550,7 @@ mod tests {
                 },
             ),
         ];
-        let report = project_fragments(&mut fragments, true, Some(ImageWindow { inline: 1 }));
+        let report = project_fragments(&mut fragments, true, Some(ImageWindow::new(1)));
         assert_eq!(report.window, 1);
         let FragmentContent::Message(message) = &fragments[0].content else {
             panic!("expected message")
@@ -491,6 +560,68 @@ mod tests {
             panic!("expected message")
         };
         assert_eq!(count_images(&message.content), 0);
+    }
+
+    #[test]
+    fn image_window_replays_byte_moves_inside_tool_results() {
+        let window = ImageWindow {
+            inline: 2,
+            high: Some(6),
+            max_bytes: Some(30),
+        };
+        let data = "data:image/png;base64,AAAA"; // 26 encoded URL bytes
+        let urls = [
+            data, "a", "bb", "c", data, "e", "f", "g", "h", "i", "j", "k", "l",
+        ];
+        // Reaching 30 bytes at image 4 leaves 3 bytes, so adding 26 then 1
+        // triggers another move. The final four appends hit the count mark.
+        let omitted = [0, 0, 0, 2, 2, 4, 4, 4, 7, 7, 7, 7, 11];
+        let user = fragment(
+            0,
+            Message {
+                role: Role::User,
+                content: vec![image(data); 3],
+            },
+        );
+        for (n, cutoff) in (1..=urls.len()).zip(omitted) {
+            let parts: Vec<_> = urls[..n].iter().map(|url| image(url)).collect();
+            let result = Message::tool_result(ToolResultBlock {
+                call_id: "call".into(),
+                name: "screenshots".into(),
+                content: parts.clone(),
+                is_error: false,
+            });
+            let mut fragments = [user.clone(), fragment(1, result)];
+            let report = project_fragments(&mut fragments, true, Some(window));
+            assert_eq!(report.window as usize, cutoff, "image {n}");
+            assert_eq!(fragments[0], user);
+            let FragmentContent::Message(message) = &fragments[1].content else {
+                unreachable!()
+            };
+            let ContentPart::ToolResult(block) = &message.content[0] else {
+                unreachable!()
+            };
+            assert!(
+                block.content[..cutoff]
+                    .iter()
+                    .all(|part| part.as_text().is_some())
+            );
+            assert_eq!(block.content[cutoff..], parts[cutoff..]);
+        }
+    }
+
+    #[test]
+    fn image_window_clamps_low_marks_and_preserves_the_inline_floor() {
+        for settings in [
+            r#"{"inline":2,"high":1}"#,
+            r#"{"inline":2,"high":2}"#,
+            r#"{"inline":2,"max_bytes":1}"#,
+        ] {
+            let window = serde_json::from_str(settings).unwrap();
+            let mut fragments = [fragment(0, Message::assistant(vec![image("large"); 5]))];
+            let report = project_fragments(&mut fragments, true, Some(window));
+            assert_eq!(report.window, 3, "{settings}");
+        }
     }
 
     #[test]

@@ -401,13 +401,23 @@ mod tests {
             serde_json::from_value::<ContextPolicy>(legacy).unwrap(),
             policy
         );
-        let configured = policy.with_image_window(ImageWindow { inline: 3 });
+        let configured = policy.with_image_window(ImageWindow::new(3));
         let value = serde_json::to_value(&configured).unwrap();
-        assert_eq!(value["image_window"]["inline"], 3);
+        assert_eq!(value["image_window"], serde_json::json!({"inline": 3}));
         assert_eq!(
-            serde_json::from_value::<ContextPolicy>(value).unwrap(),
+            serde_json::from_value::<ContextPolicy>(value.clone()).unwrap(),
             configured
         );
+        for marks in [
+            serde_json::json!({"inline": 3, "high": 12}),
+            serde_json::json!({"inline": 3, "max_bytes": 1024}),
+            serde_json::json!({"inline": 3, "high": 12, "max_bytes": 1024}),
+        ] {
+            let mut updated = value.clone();
+            updated["image_window"] = marks;
+            let policy: ContextPolicy = serde_json::from_value(updated.clone()).unwrap();
+            assert_eq!(serde_json::to_value(policy).unwrap(), updated);
+        }
     }
     fn test_profile(
         context_tokens: u32,

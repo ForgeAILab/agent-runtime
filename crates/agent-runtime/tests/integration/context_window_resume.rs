@@ -1,5 +1,4 @@
-//! A session resumed under a smaller model window compacts its saved history
-//! before issuing the next provider request.
+//! Resumed sessions project canonical history under the active context policy.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -61,6 +60,65 @@ fn profile(context_tokens: u32, max_input_tokens: u32) -> ResolvedModelProfile {
         ModelId::new("fake"),
         ModelLimits::new(context_tokens, max_input_tokens, 512),
     )
+}
+
+#[tokio::test]
+async fn image_window_preserves_the_request_prefix_across_resumes() {
+    use agent_runtime::core::catalog::Modality;
+    use agent_runtime::core::content::ContentPart;
+
+    let sessions = Arc::new(MemorySessionStore::default());
+    let id = SessionId::new("image-window");
+    let image = |url: String| ContentPart::Image { url, detail: None };
+    let data = "data:image/png;base64,AAAA";
+    let history = Message {
+        role: Role::User,
+        content: vec![image(data.into()); 5],
+    };
+    // Five large images hit the byte mark early. The smaller images that
+    // follow should extend this exact prefix until the count reaches seven.
+    let window = agent_runtime::context::ImageWindow {
+        inline: 2,
+        high: Some(7),
+        max_bytes: Some(5 * data.len()),
+    };
+    let mut start = StartSession::create(id.clone(), vec![history]);
+    let mut previous = Vec::new();
+    for n in 5..=10 {
+        let mut model = profile(100_000, 100_000);
+        model.input_modalities.push(Modality::Image);
+        let provider = Arc::new(FakeProvider::text_reply("ok"));
+        let runtime = RuntimeBuilder::new(ModelId::new("fake"))
+            .provider(provider.clone())
+            .model_profile(model)
+            .context_policy(
+                ContextPolicy::new(RegistryRevision::new("1"), 64, 0).with_image_window(window),
+            )
+            .session_store(sessions.clone())
+            .build()
+            .unwrap();
+        let session = runtime.start_session(start).await.unwrap();
+        session
+            .run(UserInput {
+                parts: vec![image(format!("https://e/{n}"))],
+            })
+            .await
+            .unwrap();
+        let messages = provider.requests().remove(0).messages;
+        let inline = messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter(|part| matches!(part, ContentPart::Image { .. }))
+            .count();
+        // The latest user image is exempt until the next request.
+        assert_eq!(inline, if n == 10 { 3 } else { n - 3 + 1 });
+        if n < 10 {
+            assert!(messages.starts_with(&previous));
+        }
+        previous = messages;
+        session.persist().await.unwrap();
+        start = StartSession::resume(id.clone());
+    }
 }
 
 #[tokio::test]
