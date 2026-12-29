@@ -69,28 +69,6 @@ impl LiveAbilityRuntime {
         }
         let query_text = args.query;
         let max_results = args.max_results;
-        let already_active = {
-            let state = session.state.lock().expect("activation state poisoned");
-            let mut ids = state
-                .epochs
-                .current()
-                .map(|epoch| {
-                    epoch
-                        .activated()
-                        .iter()
-                        .map(|(id, _)| id.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            ids.extend(state.pending.keys().cloned());
-            ids.extend(
-                state
-                    .staged
-                    .values()
-                    .flat_map(|entries| entries.keys().cloned()),
-            );
-            ids
-        };
         let query = RoutingQuery::derive(query_text, session.routing_hints.clone());
         let mut retrieval = self
             .resolver
@@ -119,6 +97,66 @@ impl LiveAbilityRuntime {
                 ));
             }
         }
+        if session.in_place() {
+            // Match exact ids in the scoped view, even for punctuation or
+            // short names that descriptive tokenization can lose. Never let
+            // max_results turn an ambiguous search into an activation.
+            let exact = session
+                .descriptor_view
+                .get(&RegistryId::tool(
+                    query_text.strip_prefix("tool:").unwrap_or(query_text),
+                ))
+                .filter(|entry| {
+                    !crate::hub::is_bootstrap(entry.id())
+                        && (args.domain.is_none_or(|domain| domain == "tool")
+                            || !retrieval.candidates.iter().any(in_domain))
+                });
+            let selected =
+                exact
+                    .map(|entry| entry.id())
+                    .or_else(|| match retrieval.candidates.as_slice() {
+                        [only] => Some(only.descriptor.id()),
+                        _ => None,
+                    });
+            emit_retrieval(emitter, turn, &retrieval);
+            let mut outcome = if let Some(id) = selected {
+                self.activate_and_stage(
+                    session,
+                    call,
+                    &serde_json::json!({"ids":[id.qualified()]}),
+                )?
+            } else {
+                ToolOutcome::json(
+                    serde_json::json!({"staged":[],"available_on":"registry.activate"}),
+                )
+            };
+            let cards = retrieval
+                .candidates
+                .iter()
+                .take(max_results)
+                .map(|candidate| candidate.descriptor.card())
+                .collect::<Vec<_>>();
+            outcome.value["cards"] = serde_json::json!(cards);
+            outcome.value["by_domain"] = serde_json::json!(by_domain);
+            if selected.is_none() {
+                if cards.is_empty() {
+                    outcome.value["matched"] = serde_json::json!(0);
+                    notes.push(
+                        "Nothing matched the query. Omit query to list everything available."
+                            .to_owned(),
+                    );
+                } else {
+                    notes.push(
+                        "Multiple matches. Load a listed id with registry.activate.".to_owned(),
+                    );
+                }
+            }
+            if !notes.is_empty() {
+                outcome.value["note"] = serde_json::json!(notes.join(" "));
+            }
+            return Ok(outcome);
+        }
+        let already_active = session.available_ids();
         let plan = self.select_retrieved(
             &session.descriptor_view,
             &retrieval,
@@ -523,11 +561,44 @@ impl LiveAbilityRuntime {
                 "activation staging transaction `{call}` already exists"
             )));
         }
+        let mut result = serde_json::json!({"staged":staged_ids,"already_available":already_available,
+            "rejected":rejected,"available_on":"next_provider_request"});
+        if state.prefix.is_some() {
+            // Include the entire verified closure, not just the requested id.
+            // A repeated load can also recover a schema the model missed.
+            let mut loaded = Vec::new();
+            for (id, (_, payload)) in &staged {
+                loaded.push(loaded_ability(id, payload));
+            }
+            let held = state.materialized.iter().chain(
+                state
+                    .pending
+                    .iter()
+                    .chain(state.staged.values().flat_map(|entries| entries.iter()))
+                    .map(|(id, (_, payload))| (id, payload)),
+            );
+            for (id, payload) in held {
+                if already_available.contains(&id.qualified()) && !crate::hub::is_bootstrap(id) {
+                    loaded.push(loaded_ability(id, payload));
+                }
+            }
+            result["loaded"] = serde_json::Value::Array(loaded);
+        }
         state.staged.insert(call.clone(), staged);
-        Ok(ToolOutcome::json(
-            serde_json::json!({"staged":staged_ids,"already_available":already_available,
-            "rejected":rejected,"available_on":"next_provider_request"}),
-        ))
+        Ok(ToolOutcome::json(result))
+    }
+}
+
+fn loaded_ability(id: &RegistryId, payload: &Activated) -> serde_json::Value {
+    match payload {
+        Activated::ToolSchema(schema) => serde_json::json!({
+            "id":id.qualified(), "name":schema.name, "description":schema.description,
+            "input_schema":schema.input_schema, "call_with":"registry.call",
+        }),
+        Activated::SkillInstructions(text) => serde_json::json!({
+            "id":id.qualified(), "instructions":text,
+        }),
+        _ => unreachable!("only tools and skills can be staged in the direct loop"),
     }
 }
 

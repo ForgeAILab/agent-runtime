@@ -38,7 +38,7 @@ use agent_runtime_context::sizing::{EstimationConfidence, RequestSizer};
 use agent_runtime_core::catalog::ComponentRef;
 use agent_runtime_core::catalog::ResolvedModelProfile;
 use agent_runtime_core::content::{
-    ContentPart, Message, ReasoningProducer, Role, UnsignedReasoning,
+    ContentPart, Message, REGISTRY_CALL, ReasoningProducer, Role, UnsignedReasoning,
 };
 use agent_runtime_core::ids::ToolCallId;
 use agent_runtime_core::manifest::{
@@ -1224,6 +1224,8 @@ impl RunPlanner {
 
         let mut group_start: Option<usize> = None;
         let producer = self.reasoning_producer();
+        let replay_envelopes = !tools.iter().any(|tool| tool.name == REGISTRY_CALL);
+        let mut envelope_ids = BTreeSet::new();
         for (index, message) in history.iter().enumerate() {
             let absolute_index = history_index_offset.saturating_add(index);
             // The single place reasoning is shed from a request. History
@@ -1238,13 +1240,36 @@ impl RunPlanner {
             } else {
                 UnsignedReasoning::Omit
             };
-            let Some(message) = message.for_reasoning_replay(
+            let Some(mut message) = message.for_reasoning_replay(
                 &producer,
                 unsigned,
                 self.requires_nonempty_assistant_content,
             ) else {
                 continue;
             };
+            // On a switch away from in-place loading, strict adapters require
+            // matching call/result names and object arguments. Project only
+            // their request copy; the journal retains the executed tool name.
+            if replay_envelopes {
+                for part in &mut message.content {
+                    match part {
+                        ContentPart::ToolCall(call) if call.name == REGISTRY_CALL => {
+                            envelope_ids.insert(call.id.clone());
+                            if let Some(raw) = call.arguments.as_str() {
+                                if let Ok(object @ serde_json::Value::Object(_)) =
+                                    serde_json::from_str(raw)
+                                {
+                                    call.arguments = object;
+                                }
+                            }
+                        }
+                        ContentPart::ToolResult(result) if envelope_ids.remove(&result.call_id) => {
+                            result.name = REGISTRY_CALL.to_owned();
+                        }
+                        _ => {}
+                    }
+                }
+            }
             // Before the active turn, user messages begin historical groups.
             // From the accepted input onward, later user-role injections
             // remain part of the same active group.

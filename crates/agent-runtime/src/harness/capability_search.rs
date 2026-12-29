@@ -4,9 +4,36 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use agent_runtime_core::error::RuntimeError;
+use agent_runtime_core::provider::ToolSchema;
 use agent_runtime_core::tool::{
     InvocationContext, PreparedToolCall, Tool, ToolEffects, ToolOutcome, ToolSpec,
 };
+
+/// Adjust provider-facing copies only. The envelope is never an executable
+/// tool or a scoped catalog entry; external dispatch and old snapshot
+/// identities must remain unchanged.
+pub(super) fn advertise_in_place(schemas: &mut Vec<ToolSchema>) {
+    for schema in schemas.iter_mut() {
+        match schema.name.as_str() {
+            CAPABILITY_SEARCH_TOOL_NAME => {
+                schema.description = "Omit query to browse authorized capabilities. An exact tool name or single match loads it and returns its schema or instructions. For multiple matches use registry.activate with listed ids.".to_owned();
+            }
+            CAPABILITY_ACTIVATE_TOOL_NAME => {
+                schema.description = "Load authorized capability ids. Returns skill instructions and tool schemas; use registry.call for loaded tools.".to_owned();
+            }
+            _ => {}
+        }
+    }
+    schemas.push(ToolSchema {
+        name: agent_runtime_core::content::REGISTRY_CALL.to_owned(),
+        description: "Call a loaded tool by its tool:<name> id and arguments matching the returned input_schema. Search by exact name or use registry.activate to load it first. Never call registry tools through this tool.".to_owned(),
+        input_schema: json!({
+            "type":"object", "properties":{
+                "id":{"type":"string"}, "arguments":{"type":"object"}
+            }, "required":["id","arguments"], "additionalProperties":false
+        }),
+    });
+}
 
 /// Stable name of the protected capability-search bootstrap.
 pub const CAPABILITY_SEARCH_TOOL_NAME: &str = "registry.search";

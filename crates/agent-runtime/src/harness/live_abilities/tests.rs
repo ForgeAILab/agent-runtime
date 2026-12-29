@@ -507,7 +507,7 @@ async fn pins_are_present_in_first_epoch_and_do_not_consume_candidate_slots() {
     let session = derive(&runtime, None, false).await.unwrap();
     assert!(session.active_ids().contains(&pin));
     assert_eq!(session.current_epoch().index(), 0);
-    assert_eq!(session.materialized().unwrap().0.len(), 3);
+    assert_eq!(session.materialized(true).unwrap().0.len(), 3);
     let active = session.active_ids();
     let query = RoutingQuery::derive("manual", Vec::<String>::new());
     let (_, plan) = runtime.select(&session.descriptor_view, &query, &active, 8);
@@ -736,7 +736,7 @@ async fn pinned_dependencies_materialize_and_unsatisfied_dependencies_name_both_
             .active_ids()
             .contains(&RegistryId::skill("prerequisite"))
     );
-    assert_eq!(session.materialized().unwrap().1.len(), 1);
+    assert_eq!(session.materialized(true).unwrap().1.len(), 1);
     runtime.scope_inputs = ScopeInputs::new().deny_id(RegistryId::skill("prerequisite"));
     let error = derive(&runtime, None, false).await.unwrap_err();
     assert!(error.message.contains("ask_user"));
@@ -916,7 +916,12 @@ impl agent_runtime_core::tool::LegacyTool for NamedTool {
 
 #[test]
 fn a_host_tool_cannot_take_a_bootstrap_provider_name() {
-    for name in ["registry_search", "registry_activate"] {
+    for name in [
+        "registry_search",
+        "registry_activate",
+        "registry.call",
+        "registry_call",
+    ] {
         let error = LiveAbilityRuntime::seal(
             vec![Arc::new(NamedTool(name)) as Arc<dyn Tool>],
             Vec::new(),

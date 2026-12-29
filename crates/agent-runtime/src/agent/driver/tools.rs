@@ -1,15 +1,54 @@
 use super::turn::wait_for_interaction_deadline;
 use super::*;
+use agent_runtime_core::content::REGISTRY_CALL;
 
 impl TurnMachine {
+    /// Only execution and its checkpoints use this copy. The assembled
+    /// response and assistant history retain the original provider call.
+    pub(super) fn execution_call(&self, call: &ToolCall) -> Result<ToolCall, &'static str> {
+        if call.name != REGISTRY_CALL {
+            return Ok(call.clone());
+        }
+        let target = call.registry_target()?;
+        let (Some(runtime), Some(abilities)) =
+            (&self.driver.live_abilities, &self.execution.abilities)
+        else {
+            return Err("unknown or not authorized");
+        };
+        runtime.check_loaded_tool(abilities, &target.name)?;
+        Ok(target)
+    }
+
     pub(super) async fn prepare_tool_batch(
         &mut self,
-        calls: &[ToolCall],
+        originals: &[ToolCall],
         advertised_tools: &[String],
         request_id: &RequestId,
         step: u32,
         deadline: Deadline,
     ) -> Result<PreparedToolBatch, RuntimeError> {
+        let mut errors = vec![None; originals.len()];
+        let offered = advertised_tools.iter().any(|name| name == REGISTRY_CALL);
+        let calls = originals
+            .iter()
+            .enumerate()
+            .map(|(index, original)| {
+                let call = if offered {
+                    self.execution_call(original).unwrap_or_else(|error| {
+                        errors[index] = Some(error);
+                        original.clone()
+                    })
+                } else {
+                    original.clone()
+                };
+                #[cfg(feature = "external-agent")]
+                if self.external_call.is_some() {
+                    return call;
+                }
+                self.emit_tool_requested(&call, self.driver.config.emit_raw_tool_arguments);
+                call
+            })
+            .collect::<Vec<_>>();
         let mut ready = std::iter::repeat_with(|| None)
             .take(calls.len())
             .collect::<Vec<_>>();
@@ -29,17 +68,19 @@ impl TurnMachine {
                     InteractionDisposition::ReturnToParent => false,
                     InteractionDisposition::Unavailable => true,
                 };
-            if self.execution.abilities.is_some()
+            let inactive = self.execution.abilities.is_some()
                 && !forced_unready_questionnaire
-                && !advertised_tools.iter().any(|name| name == &call.name)
-            {
+                && !advertised_tools
+                    .iter()
+                    .any(|name| name == &originals[index].name);
+            if inactive || errors[index].is_some() {
                 let block = crate::tool::executor::error_block(
                     call,
-                    format!(
+                    errors[index].map(str::to_owned).unwrap_or_else(|| format!(
                         "tool `{}` was not active in the frozen provider request; available tools: {}",
                         call.name,
                         advertised_tools.join(", ")
-                    ),
+                    )),
                     self.driver.config.output_limit,
                 );
                 checkpoint_slots[index] = Some(ToolSlotCheckpoint::CanonicalResult(block.clone()));
@@ -231,7 +272,7 @@ impl TurnMachine {
         }
 
         Ok(PreparedToolBatch {
-            calls: calls.to_vec(),
+            calls,
             ready,
             results,
             effects,
@@ -246,10 +287,6 @@ impl TurnMachine {
         step: u32,
         deadline: Deadline,
     ) -> Result<(), RuntimeError> {
-        for call in tool_calls {
-            self.emit_tool_requested(call, self.driver.config.emit_raw_tool_arguments);
-        }
-
         let prepared_batch = self
             .prepare_tool_batch(tool_calls, advertised_tools, request_id, step, deadline)
             .await?;

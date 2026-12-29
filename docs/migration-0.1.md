@@ -348,9 +348,32 @@ effects conservatively.
 
 Call `RuntimeBuilder::live_ability_routing()` (or register an ability/descriptor
 override) to replace the fixed all-tools-visible request surface with
-session-scoped retrieval and activation. The protected `registry.search`
-bootstrap is always retained. Its results are authorized, dependency-complete,
-and staged until the canonical tool result commits.
+session-scoped retrieval and activation. The protected `registry.search` and
+`registry.activate` bootstraps are always retained. Loads are authorized,
+dependency-complete, and staged until the canonical tool result commits.
+
+`Provider::loads_abilities_in_place()` defaults to `false`: the next request
+advertises newly activated tools and puts skill instructions in the system
+prompt. Chat Completions returns `true` to preserve the cached prefix:
+
+- Initial routing and pins work as before. Later `registry.activate` results
+  include a `loaded` array with each tool's `id`, `name`, `description` and
+  `input_schema`, or a skill's `id` and `instructions`.
+- A nonempty `registry.search` query loads an exact tool or a single match.
+  Ambiguous searches return cards, not schemas. Browsing without a query
+  never loads anything.
+- `registry.call` takes `id` (for example `tool:web_fetch`) and `arguments`
+  (an object or its JSON string). Only active authorized tools are eligible,
+  never `registry.*`. Approval, execution and events use the actual tool;
+  assistant history keeps the envelope and results use the same call id.
+  Reserve `registry.call` and its wire name `registry_call` in host registries.
+- The runtime persists the prefix epoch, not a copy of the ability content.
+  Resume reauthorizes the saved abilities. Older sessions without a prefix
+  start one from the restored active set on their next request. Compaction
+  or a model/profile change rebuilds it with all active tools and skills.
+
+External-agent dispatch retains its own discovery behavior and does not
+advertise the provider-only `registry.call` envelope.
 
 Reusable behavior is composed with phase-specific builder methods such as
 `context_contributor`, `model_interceptor`, `tool_output_processor`, and

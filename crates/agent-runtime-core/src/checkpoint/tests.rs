@@ -132,6 +132,34 @@ fn prepared(call: &ToolCall) -> PreparedToolCall {
     )
 }
 
+#[test]
+fn registry_transition_requires_the_advertised_envelope_and_exact_target() {
+    let target = source_call("one", "lookup");
+    let mut envelope = source_call("one", "registry.call");
+    envelope.arguments = serde_json::json!({"id":"tool:lookup","arguments":target.arguments});
+    let mut response = assembled("", vec![envelope]);
+    let ready = |response| TurnState::ModelResponseReady {
+        request_id: RequestId::new("request"),
+        response,
+        step: 0,
+    };
+    let executing = |call: &ToolCall| TurnState::ExecutingTools {
+        request_id: RequestId::new("request"),
+        source_calls: vec![call.clone()],
+        slots: vec![ToolSlotCheckpoint::Prepared(prepared(call))],
+        completed: Vec::new(),
+        step: 0,
+    };
+    let state = ready(response.clone());
+    assert!(state.can_transition_to(&executing(&target)));
+    assert!(!state.can_transition_to(&executing(&source_call("one", "other"))));
+    let mut changed = target.clone();
+    changed.arguments = serde_json::json!({"id":"different"});
+    assert!(!state.can_transition_to(&executing(&changed)));
+    response.advertised_tools.clear();
+    assert!(!ready(response).can_transition_to(&executing(&target)));
+}
+
 fn result(call: &ToolCall) -> ToolResultBlock {
     ToolResultBlock {
         call_id: call.id.clone(),

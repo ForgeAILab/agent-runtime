@@ -1359,6 +1359,10 @@ fn chunk_to_events(
 
 #[async_trait]
 impl<T: HttpTransport> Provider for OpenAiProvider<T> {
+    fn loads_abilities_in_place(&self) -> bool {
+        true
+    }
+
     fn replays_prior_reasoning(&self) -> bool {
         self.config.prior_reasoning
     }
@@ -2010,6 +2014,13 @@ mod tests {
             }
             None => ProviderCredentialLease::non_expiring(Secret::new(secret), revision),
         }
+    }
+
+    #[test]
+    fn chat_completions_loads_abilities_in_place_even_without_reasoning_replay() {
+        let config = OpenAiConfig::new("http://x/v1", "glm").without_prior_reasoning();
+        let provider = OpenAiProvider::new(ReplayTransport::new(vec![]), config);
+        assert!(provider.loads_abilities_in_place());
     }
 
     #[tokio::test]

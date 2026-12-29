@@ -435,7 +435,7 @@ pub enum TurnState {
     AwaitingApproval {
         /// Provider request that produced the calls.
         request_id: RequestId,
-        /// Exact provider calls in their canonical result order.
+        /// Execution calls (including decoded registry targets) in provider order.
         source_calls: Vec<ToolCall>,
         /// Exact prepared or deterministic-result disposition of every call.
         slots: Vec<ToolSlotCheckpoint>,
@@ -446,7 +446,7 @@ pub enum TurnState {
     AwaitingInteraction {
         /// Provider request that produced the mixed tool batch.
         request_id: RequestId,
-        /// Exact provider calls in canonical result order.
+        /// Execution calls (including decoded registry targets) in provider order.
         source_calls: Vec<ToolCall>,
         /// Exact prepared/rejected disposition of every source slot.
         slots: Vec<ToolSlotCheckpoint>,
@@ -469,7 +469,7 @@ pub enum TurnState {
     ToolOutcomeReady {
         /// Provider request that produced the calls.
         request_id: RequestId,
-        /// Exact provider calls in canonical result order.
+        /// Execution calls (including decoded registry targets) in provider order.
         source_calls: Vec<ToolCall>,
         /// Exact prepared or deterministic-result disposition of every call.
         slots: Vec<ToolSlotCheckpoint>,
@@ -486,7 +486,7 @@ pub enum TurnState {
     ExecutingTools {
         /// Provider request that produced the calls.
         request_id: RequestId,
-        /// Exact provider calls in their canonical result order.
+        /// Execution calls (including decoded registry targets) in provider order.
         source_calls: Vec<ToolCall>,
         /// Exact prepared or deterministic-result disposition of every call.
         slots: Vec<ToolSlotCheckpoint>,

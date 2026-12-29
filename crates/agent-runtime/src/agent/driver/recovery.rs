@@ -858,7 +858,8 @@ impl TurnMachine {
     }
 
     pub(super) fn active_tool_calls(&self, active_history_start: usize) -> Vec<ToolCall> {
-        self.state
+        let calls = self
+            .state
             .lock()
             .expect("session state poisoned")
             .history()
@@ -869,7 +870,19 @@ impl TurnMachine {
                 let calls = message.tool_calls().cloned().collect::<Vec<_>>();
                 (!calls.is_empty()).then_some(calls)
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !self
+            .execution
+            .abilities
+            .as_ref()
+            .is_some_and(|session| session.in_place())
+        {
+            return calls;
+        }
+        calls
+            .into_iter()
+            .map(|call| self.execution_call(&call).unwrap_or(call))
+            .collect()
     }
 
     pub(super) async fn resume_model_response(

@@ -439,9 +439,7 @@ impl Driver {
             {
                 contributed.push(fragment);
             }
-            let schemas = if let (Some(runtime), Some(abilities)) =
-                (&self.live_abilities, &execution.abilities)
-            {
+            if let (Some(runtime), Some(abilities)) = (&self.live_abilities, &execution.abilities) {
                 runtime.apply_pending(abilities, emitter, turn);
                 let user_text = internal_input
                     .as_ref()
@@ -460,16 +458,7 @@ impl Driver {
                     .iter()
                     .map(|(id, revision)| ActivatedCapability::new(id.clone(), revision.clone()))
                     .collect();
-                let (mut schemas, instructions) =
-                    abilities.materialized().map_err(harness_context_error)?;
-                if !interaction_ready {
-                    schemas.retain(|schema| schema.name != QUESTIONNAIRE_TOOL_NAME);
-                }
-                contributed.extend(instructions);
-                schemas
-            } else {
-                self.registry.schemas_with_interaction(interaction_ready)
-            };
+            }
 
             let history_view = history.clone();
             let mut history_offset = 0usize;
@@ -531,6 +520,27 @@ impl Driver {
                 );
             }
 
+            // An advanced semantic projection is a prefix rebuild. Replaying
+            // the same summary on subsequent requests is not a new compaction.
+            let instructions_start = contributed.len();
+            let schemas = if let Some(abilities) = &execution.abilities {
+                abilities.set_prefix(
+                    self.provider
+                        .loads_abilities_in_place()
+                        .then(|| planner.profile().fingerprint()),
+                    history_offset,
+                    interaction_ready,
+                );
+                let (schemas, instructions) = abilities
+                    .materialized(interaction_ready)
+                    .map_err(harness_context_error)?;
+                contributed.extend(instructions);
+                schemas
+            } else {
+                self.registry.schemas_with_interaction(interaction_ready)
+            };
+
+            let instructions_end = contributed.len();
             let mut fragment_ids = std::collections::BTreeSet::new();
             if self.config.system_prompt.is_some() {
                 fragment_ids.insert("system".to_owned());
@@ -581,43 +591,65 @@ impl Driver {
                     contributed.push(fragment);
                 }
             }
-            let planned = if internal_input.is_some() {
-                let active_suffix_start = (projected_active_start < projected_history.len())
-                    .then_some(projected_active_start);
-                planner.plan_internal_turn_from(
-                    self.config.system_prompt.as_deref(),
-                    projected_history,
-                    history_offset,
-                    &schemas,
-                    &contributed,
-                    active_suffix_start,
-                    &semantic_provenance,
-                    &revisions,
-                    &activation,
-                )?
-            } else if history_offset == 0 {
-                planner.plan_activated_turn_from(
-                    self.config.system_prompt.as_deref(),
-                    projected_history,
-                    &schemas,
-                    &contributed,
-                    projected_active_start,
-                    &revisions,
-                    &activation,
-                )?
-            } else {
-                planner.plan_projected_turn_from(
-                    self.config.system_prompt.as_deref(),
-                    projected_history,
-                    history_offset,
-                    &schemas,
-                    &contributed,
-                    projected_active_start,
-                    &semantic_provenance,
-                    &revisions,
-                    &activation,
-                )?
+            let plan_request = |schemas: &[_], contributed: &[_]| {
+                if internal_input.is_some() {
+                    let active_suffix_start = (projected_active_start < projected_history.len())
+                        .then_some(projected_active_start);
+                    planner.plan_internal_turn_from(
+                        self.config.system_prompt.as_deref(),
+                        projected_history,
+                        history_offset,
+                        schemas,
+                        contributed,
+                        active_suffix_start,
+                        &semantic_provenance,
+                        &revisions,
+                        &activation,
+                    )
+                } else if history_offset == 0 {
+                    planner.plan_activated_turn_from(
+                        self.config.system_prompt.as_deref(),
+                        projected_history,
+                        schemas,
+                        contributed,
+                        projected_active_start,
+                        &revisions,
+                        &activation,
+                    )
+                } else {
+                    planner.plan_projected_turn_from(
+                        self.config.system_prompt.as_deref(),
+                        projected_history,
+                        history_offset,
+                        schemas,
+                        contributed,
+                        projected_active_start,
+                        &semantic_provenance,
+                        &revisions,
+                        &activation,
+                    )
+                }
             };
+
+            let mut planned = plan_request(&schemas, &contributed)?;
+            let outcome = planned.plan.compaction_outcome();
+            let compacted = !outcome.evicted.is_empty()
+                || !outcome.bounded.is_empty()
+                || outcome.summarized.len() > semantic_provenance.len();
+            if let Some(abilities) = execution
+                .abilities
+                .as_ref()
+                .filter(|abilities| compacted && abilities.fold_loaded(interaction_ready))
+            {
+                // The first pass has not committed a cache baseline or a
+                // manifest. Replan the larger prefix against the same budget,
+                // without rerunning contributors or publishing the draft.
+                let (schemas, instructions) = abilities
+                    .materialized(interaction_ready)
+                    .map_err(harness_context_error)?;
+                contributed.splice(instructions_start..instructions_end, instructions);
+                planned = plan_request(&schemas, &contributed)?;
+            }
 
             let plan = &planned.plan;
             if let Some(lcm) = &self.history_lcm {

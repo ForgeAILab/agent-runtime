@@ -1,5 +1,25 @@
 use super::*;
 
+impl AssembledModelResponse {
+    /// A rejected envelope stays as written. The only permitted substitution
+    /// is the exact inner call of an envelope the frozen request offered.
+    fn matches_execution(&self, calls: &[ToolCall]) -> bool {
+        self.tool_calls.len() == calls.len()
+            && self
+                .tool_calls
+                .iter()
+                .zip(calls)
+                .all(|(original, executed)| {
+                    original == executed
+                        || (self
+                            .advertised_tools
+                            .iter()
+                            .any(|name| name == crate::content::REGISTRY_CALL)
+                            && original.registry_target().as_ref() == Ok(executed))
+                })
+    }
+}
+
 impl TurnState {
     pub(super) fn can_transition_for_revision(&self, next: &Self, revision: u32) -> bool {
         if !supports_turn_transition_revision(revision) {
@@ -227,8 +247,8 @@ impl TurnState {
             ) => {
                 request_id == next_request
                     && step == next_step
-                    && source_calls == &response.tool_calls
-                    && slots_correspond(&response.tool_calls, slots)
+                    && response.matches_execution(source_calls)
+                    && slots_correspond(source_calls, slots)
             }
             (
                 Self::ModelResponseReady {
@@ -246,9 +266,9 @@ impl TurnState {
             ) => {
                 request_id == next_request
                     && step == next_step
-                    && source_calls == &response.tool_calls
+                    && response.matches_execution(source_calls)
                     && completed.is_empty()
-                    && slots_correspond(&response.tool_calls, slots)
+                    && slots_correspond(source_calls, slots)
             }
             (Self::ModelResponseReady { .. }, Self::Completing { .. }) => true,
             (

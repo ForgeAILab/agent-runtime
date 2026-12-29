@@ -22,6 +22,8 @@ mod interrupted_turn_admission;
 mod intra_turn_compaction;
 #[path = "integration/invalid_tool_arguments.rs"]
 mod invalid_tool_arguments;
+#[path = "integration/late_abilities.rs"]
+mod late_abilities;
 #[path = "integration/lcm_expansion.rs"]
 mod lcm_expansion;
 #[path = "integration/lcm_failed_turn_recovery.rs"]

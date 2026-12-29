@@ -32,7 +32,7 @@ use crate::runtime::emitter::EventEmitter;
 
 use super::capability_search::{
     CAPABILITY_ACTIVATE_TOOL_NAME, CAPABILITY_SEARCH_TOOL_NAME, CapabilityActivateTool,
-    CapabilitySearchTool, search_arguments,
+    CapabilitySearchTool, advertise_in_place, search_arguments,
 };
 use super::{HarnessPipeline, ToolViewContext};
 

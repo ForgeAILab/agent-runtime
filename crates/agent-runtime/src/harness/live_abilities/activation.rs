@@ -12,15 +12,19 @@ impl LiveAbilityRuntime {
         scope_inputs: ScopeInputs,
         budget: ActivationBudget,
     ) -> Result<SealedLiveAbilities, RuntimeError> {
-        let protected = [CAPABILITY_SEARCH_TOOL_NAME, CAPABILITY_ACTIVATE_TOOL_NAME]
-            .map(agent_runtime_core::tool::provider_tool_name);
+        let protected = [
+            CAPABILITY_SEARCH_TOOL_NAME,
+            CAPABILITY_ACTIVATE_TOOL_NAME,
+            agent_runtime_core::content::REGISTRY_CALL,
+        ]
+        .map(agent_runtime_core::tool::provider_tool_name);
         if tools.iter().any(|tool| {
             protected.contains(&agent_runtime_core::tool::provider_tool_name(
                 &tool.spec().name,
             ))
         }) {
             return Err(RuntimeError::conflict(
-                "registry.search and registry.activate are protected runtime ability names",
+                "registry.search, registry.activate and registry.call are protected runtime ability names",
             ));
         }
         tools.push(Arc::new(CapabilitySearchTool));
@@ -171,6 +175,7 @@ impl LiveAbilityRuntime {
                 epochs,
                 materialized,
                 initialized: false,
+                prefix: None,
                 pending: BTreeMap::new(),
                 staged: BTreeMap::new(),
             })),
@@ -424,6 +429,41 @@ impl LiveAbilityRuntime {
             materialized.insert(descriptor.id().clone(), payload);
         }
         Ok(materialized)
+    }
+
+    /// Resolve only a scoped, active tool. A staged or pending load is not
+    /// callable until the provider has seen its result in a subsequent epoch.
+    pub(crate) fn check_loaded_tool(
+        &self,
+        session: &SessionAbilities,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        let unavailable = "unknown or not authorized";
+        let id = RegistryId::tool(name);
+        let descriptor = session
+            .descriptor_view
+            .get(&id)
+            .ok_or(unavailable)?
+            .payload();
+        let active = session.active_ids();
+        if active.contains(&id) {
+            // The current epoch was authorized on activation or restore.
+            return Ok(());
+        }
+        // A scoped card alone is not proof of activation permission.
+        let mut context = self
+            .activation_context
+            .clone()
+            .with_active(active.iter().cloned())
+            .with_satisfied(active);
+        context.expected_revision = Some(descriptor.content_revision().clone());
+        match self.policy.authorize(descriptor, &context) {
+            Ok(())
+            | Err(agent_runtime_ability::activation::ActivationError::DependencyUnsatisfied {
+                ..
+            }) => Err("tool is not loaded; load it first with registry.activate"),
+            Err(_) => Err(unavailable),
+        }
     }
 
     pub(crate) fn ensure_initial_activation(

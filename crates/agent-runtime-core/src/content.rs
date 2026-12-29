@@ -168,6 +168,39 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
+/// Reserved provider-only envelope for a tool loaded in place.
+pub const REGISTRY_CALL: &str = "registry.call";
+
+impl ToolCall {
+    /// Decode the execution copy of a `registry.call` without rewriting the
+    /// provider response. This checks syntax only, never grants authority.
+    /// Checkpoint transitions use the same decoder to verify the exact copy.
+    pub fn registry_target(&self) -> Result<Self, &'static str> {
+        fn object(value: &Value) -> Option<Value> {
+            let value = match value {
+                Value::String(raw) => serde_json::from_str(raw).ok()?,
+                other => other.clone(),
+            };
+            value.is_object().then_some(value)
+        }
+        let invalid = "registry.call requires a tool id and an arguments object";
+        let envelope = object(&self.arguments).ok_or(invalid)?;
+        if self.name != REGISTRY_CALL || envelope.as_object().is_none_or(|map| map.len() != 2) {
+            return Err(invalid);
+        }
+        let id = envelope["id"].as_str().ok_or(invalid)?;
+        let name = id.strip_prefix("tool:").unwrap_or(id);
+        if name.is_empty() || name.starts_with("registry.") {
+            return Err("unknown or not authorized");
+        }
+        Ok(Self {
+            id: self.id.clone(),
+            name: name.to_owned(),
+            arguments: object(&envelope["arguments"]).ok_or(invalid)?,
+        })
+    }
+}
+
 /// The canonical, model-facing result of a tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResultBlock {

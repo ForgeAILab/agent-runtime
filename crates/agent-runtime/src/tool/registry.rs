@@ -47,6 +47,11 @@ impl ToolRegistry {
         let entry = ToolEntry::new(tool);
         let name = entry.spec().name.clone();
         let provider_name = provider_tool_name(&name);
+        if provider_name == provider_tool_name(agent_runtime_core::content::REGISTRY_CALL) {
+            return Err(RuntimeError::conflict(
+                "registry.call is a protected runtime tool name",
+            ));
+        }
         if provider_name.is_empty() {
             return Err(RuntimeError::config("a tool has an empty name"));
         }
@@ -176,8 +181,14 @@ impl SealedToolRegistry {
             )));
         };
         validator.validate(arguments).map_err(|error| {
+            let path = error.instance_path.to_string();
+            let location = if path.is_empty() {
+                String::new()
+            } else {
+                format!(" at {path}")
+            };
             RuntimeError::tool(format!(
-                "tool call `{name}` arguments do not match its input schema: {error}"
+                "tool call `{name}` arguments do not match its input schema{location}: {error}"
             ))
         })
     }

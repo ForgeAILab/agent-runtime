@@ -1,10 +1,22 @@
 use super::*;
 
+/// The epoch rendered in the provider prefix, not the (possibly newer)
+/// execution epoch. Persist only its index: restore reauthorizes the payloads.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct AbilityPrefix {
+    profile: Fingerprint,
+    history_offset: usize,
+    interaction_ready: bool,
+    pub(super) epoch: usize,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct PersistedActivationState {
     pub(super) snapshot: String,
     pub(super) view: String,
     pub(super) initialized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) prefix: Option<AbilityPrefix>,
     pub(super) epochs: Vec<Vec<(RegistryId, RegistryRevision)>>,
     pub(super) pending: Vec<(RegistryId, RegistryRevision)>,
     pub(super) staged: Vec<(ToolCallId, Vec<(RegistryId, RegistryRevision)>)>,
@@ -49,6 +61,7 @@ impl fmt::Debug for SessionAbilities {
 }
 
 pub(super) struct SessionActivationState {
+    pub(super) prefix: Option<AbilityPrefix>,
     pub(super) epochs: ActivationEpochs,
     pub(super) materialized: BTreeMap<RegistryId, Activated>,
     pub(super) initialized: bool,
@@ -153,6 +166,7 @@ impl SessionAbilities {
             snapshot: self.snapshot.as_str().to_owned(),
             view: self.view_fingerprint().as_str().to_owned(),
             initialized: state.initialized,
+            prefix: state.prefix.clone(),
             epochs: state
                 .epochs
                 .history()
@@ -183,14 +197,63 @@ impl SessionAbilities {
             .redaction_safe()
     }
 
+    /// Pin the first request's tools and instructions together. Older sessions
+    /// have no pin: their next request starts with the entire restored epoch.
+    pub(crate) fn set_prefix(
+        &self,
+        profile: Option<Fingerprint>,
+        history_offset: usize,
+        interaction_ready: bool,
+    ) {
+        let mut state = self.state.lock().expect("activation state poisoned");
+        if state
+            .prefix
+            .as_ref()
+            .map(|prefix| (&prefix.profile, prefix.history_offset))
+            != profile.as_ref().map(|profile| (profile, history_offset))
+        {
+            state.prefix = profile.map(|profile| AbilityPrefix {
+                profile,
+                history_offset,
+                interaction_ready,
+                epoch: state.epochs.history().len() - 1,
+            });
+        }
+    }
+
+    /// A structural compaction may remove the only copy of a loaded schema.
+    /// Fold once, before publishing the rebuilt plan or issuing provider I/O.
+    pub(crate) fn fold_loaded(&self, interaction_ready: bool) -> bool {
+        let mut state = self.state.lock().expect("activation state poisoned");
+        let current = state.epochs.history().len() - 1;
+        if let Some(prefix) = &mut state.prefix {
+            if prefix.epoch != current {
+                prefix.epoch = current;
+                prefix.interaction_ready = interaction_ready;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn in_place(&self) -> bool {
+        self.state
+            .lock()
+            .expect("activation state poisoned")
+            .prefix
+            .is_some()
+    }
+
     pub(crate) fn materialized(
         &self,
+        interaction_ready: bool,
     ) -> Result<(Vec<ToolSchema>, Vec<ContextFragment>), RuntimeError> {
         let state = self.state.lock().expect("activation state poisoned");
-        let epoch = state
-            .epochs
-            .current()
-            .ok_or_else(|| RuntimeError::internal("session has no activation epoch"))?;
+        let epoch = match &state.prefix {
+            Some(prefix) => state.epochs.history().get(prefix.epoch),
+            None => state.epochs.current(),
+        }
+        .ok_or_else(|| RuntimeError::conflict("session has no matching activation epoch"))?;
         let mut schemas = Vec::new();
         let mut instructions = Vec::new();
         for (sequence, (id, revision)) in epoch.activated().iter().enumerate() {
@@ -221,6 +284,18 @@ impl SessionAbilities {
                     )));
                 }
             }
+        }
+        // Readiness still gates invocation. A temporary broker change must
+        // not insert or remove a schema from an already sent prefix.
+        if !state
+            .prefix
+            .as_ref()
+            .map_or(interaction_ready, |prefix| prefix.interaction_ready)
+        {
+            schemas.retain(|schema| schema.name != crate::harness::QUESTIONNAIRE_TOOL_NAME);
+        }
+        if state.prefix.is_some() {
+            advertise_in_place(&mut schemas);
         }
         Ok((schemas, instructions))
     }

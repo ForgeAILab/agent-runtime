@@ -272,9 +272,18 @@ non-resumable.
 
 Live capability routing is opt-in through
 `RuntimeBuilder::live_ability_routing()`. The runtime always retains the
-protected, authority-free `registry.search` bootstrap, derives a scoped view
-per session, and advertises only the current activation epoch. Reusable
-behavior above the neutral kernel is composed through ordered, phase-specific
+protected `registry.search` and `registry.activate` tools and derives a scoped
+view per session. By default, new activations appear in the next request's
+tools and system prompt. On Chat Completions, the first request fixes that
+prefix across turns and resume. Later activations return schemas and skill
+instructions in the tool result. An exact tool name or a single search match
+loads it directly; for several matches, select ids with `registry.activate`.
+Call a newly loaded tool with `registry.call`, for example
+`{"id":"tool:web_fetch","arguments":{"url":"https://example.org"}}`.
+Compaction or a model/profile change promotes loaded tools and skills into
+the rebuilt prefix. See [live abilities](docs/migration-0.1.md#10-live-abilities-and-harness-components-are-opt-in).
+
+Reusable behavior above the neutral kernel is composed through ordered, phase-specific
 harness components rather than an unrestricted mutable middleware chain.
 
 Persistent goals are an opt-in reusable harness component. Hosts register

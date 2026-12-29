@@ -9,6 +9,10 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ### Added
 
+- `Provider::loads_abilities_in_place` lets exact-prefix adapters return tool
+  schemas and skill instructions in discovery results. Chat Completions opts
+  in. Exact or single-match searches load the match; broader searches list
+  cards. Loaded tools run through `registry.call` until the prefix is rebuilt.
 - Offline bundle inspection and reviewed skill imports in the optional
   `agent-runtime-plugins` library and `agent-plugins` command. See the
   [compatibility guide](docs/plugin-bundles.md).
@@ -17,6 +21,8 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ### Changed
 
+- **Breaking:** `registry.call` and its provider wire name `registry_call` are
+  reserved. Rename host tools that would collide with either name.
 - The OpenAI-compatible adapter returns a model's `reasoning_content` from
   earlier turns, not only from the active one. Dropping it rewrote history at
   every new turn, which lost the provider's cache and the model's reasoning.

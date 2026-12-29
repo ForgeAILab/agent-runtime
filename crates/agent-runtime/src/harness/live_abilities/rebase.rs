@@ -45,6 +45,15 @@ impl LiveAbilityRuntime {
             ));
         }
         let epochs = ActivationEpochs::restore(persisted.epochs).map_err(RuntimeError::conflict)?;
+        if persisted
+            .prefix
+            .as_ref()
+            .is_some_and(|prefix| prefix.epoch >= epochs.history().len())
+        {
+            return Err(RuntimeError::conflict(
+                "restored ability prefix refers to an absent epoch",
+            ));
+        }
         let current = epochs
             .current()
             .ok_or_else(|| RuntimeError::conflict("activation state contains no current epoch"))?;
@@ -135,6 +144,7 @@ impl LiveAbilityRuntime {
             epochs,
             materialized,
             initialized: persisted.initialized,
+            prefix: persisted.prefix,
             pending,
             staged,
         };
@@ -347,6 +357,7 @@ impl LiveAbilityRuntime {
             epochs,
             materialized: active_materialized,
             initialized: false,
+            prefix: None,
             pending,
             staged,
         };

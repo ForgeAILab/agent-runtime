@@ -2122,6 +2122,13 @@ pub trait Provider: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether late ability loads must preserve an exact request prefix.
+    /// Such endpoints receive schemas and instructions in tool results rather
+    /// than in a revised tools list or system prompt until the next rebuild.
+    fn loads_abilities_in_place(&self) -> bool {
+        false
+    }
+
     /// Begins a streaming attempt. Implementations must observe
     /// `ctx.cancel` and stop promptly when cancelled.
     async fn stream(
