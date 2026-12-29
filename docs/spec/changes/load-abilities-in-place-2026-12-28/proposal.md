@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-28T23:47:39Z
-updated_at: 2026-12-28T23:47:39Z
+updated_at: 2026-12-29T01:22:37Z
 ---
 
 # Proposal: Load tools and skills without rewriting the request
@@ -35,6 +35,16 @@ conversation. The ChatGPT endpoint reports 60 to 180 new tokens for the same loa
 
 - Anthropic's `tool_addition` blocks, which follow as a separate change.
 - Which abilities load at the start of a session.
+
+## Result
+
+Measured on 2026-12-28 with GLM-5.3. Loading a tool sent 323 and 392 new tokens,
+and a skill 1,687. Over 20 runs each of three tasks that need tools not loaded at
+the start, on a quiet machine: 54 failed calls of 310 in place, against 55 of 329
+with native tools, and every answer right in both. The failures were web fetches
+of one host that did not resolve and shell commands; none was a malformed
+`registry.call`. An earlier pass during a full build had 32 of 251 against 23 of
+213, with four native runs failing outright.
 
 ## Impact
 

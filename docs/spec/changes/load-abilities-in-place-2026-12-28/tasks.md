@@ -1,7 +1,7 @@
 ---
 created_at: 2026-12-28T23:47:39Z
-updated_at: 2026-12-29T00:42:46Z
-completed_at:
+updated_at: 2026-12-29T01:22:37Z
+completed_at: 2026-12-29T01:22:37Z
 ---
 
 # Tasks: Load tools and skills without rewriting the request
@@ -15,4 +15,4 @@ completed_at:
 - [x] Fold loaded abilities into their normal place when the request is rebuilt.
 - [x] Test every scenario, including resume and recovery after a crash.
 - [x] Verify formatting, Clippy and all tests.
-- [ ] Measure the loads live, and compare failed tool calls over 20 runs.
+- [x] Measure the loads live, and compare failed tool calls over 20 runs.
