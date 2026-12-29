@@ -39,7 +39,7 @@ tokio = { workspace = true, features = ["time"] }
 command-group = { version = "5.0.1", features = ["with-tokio"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "process", "sync", "rt", "macros", "time", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "process", "sync", "rt", "macros", "time", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

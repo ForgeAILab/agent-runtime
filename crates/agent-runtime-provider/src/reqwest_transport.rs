@@ -211,17 +211,24 @@ impl ReqwestTransport {
                 if !self.policy.permits_domain(domain) {
                     return Err(rejected_destination());
                 }
-                self.resolver.resolve(domain, port).await?
+                self.resolver
+                    .resolve(domain, port)
+                    .await
+                    .map_err(|error| error.with_endpoint_reached(false))?
             }
             Some(Host::Ipv4(address)) => vec![SocketAddr::new(IpAddr::V4(address), port)],
             Some(Host::Ipv6(address)) => vec![SocketAddr::new(IpAddr::V6(address), port)],
             None => return Err(rejected_url()),
         };
 
-        if addresses.is_empty()
-            || addresses
-                .iter()
-                .any(|address| !self.policy.permits_ip(address.ip()))
+        if addresses.is_empty() {
+            // Keep the existing fail-closed destination diagnostic. An empty
+            // DNS answer, unlike a prohibited address, left nothing to dial.
+            return Err(rejected_destination().with_endpoint_reached(false));
+        }
+        if addresses
+            .iter()
+            .any(|address| !self.policy.permits_ip(address.ip()))
         {
             return Err(rejected_destination());
         }
@@ -266,9 +273,9 @@ impl ReqwestTransport {
 
         let headers = bounded_response_headers(response.headers());
         let body: ByteStream = Box::pin(response.bytes_stream().map(|chunk| {
-            chunk
-                .map(|bytes| bytes.to_vec())
-                .map_err(|_| network_error("provider response stream failed"))
+            chunk.map(|bytes| bytes.to_vec()).map_err(|_| {
+                network_error("provider response stream failed").with_endpoint_reached(true)
+            })
         }));
         Ok(HttpResponse {
             status,
@@ -406,7 +413,17 @@ fn network_error(message: &'static str) -> ProviderError {
 }
 
 fn map_reqwest_error(error: reqwest::Error) -> ProviderError {
-    if error.is_timeout() {
+    // A connect timeout is both a timeout and a connect error. A timeout
+    // alone does not tell us whether the server already accepted the request.
+    if error.is_connect() {
+        let failure = if error.is_timeout() {
+            ProviderError::new(ProviderErrorKind::Timeout, "provider connection timed out")
+                .retryable()
+        } else {
+            network_error("provider HTTP request failed")
+        };
+        failure.with_endpoint_reached(false)
+    } else if error.is_timeout() {
         ProviderError::new(
             ProviderErrorKind::Timeout,
             "provider HTTP request timed out",
@@ -473,6 +490,7 @@ fn classify_http_failure(
             format!("provider returned unexpected HTTP {status}"),
         ),
     };
+    error.endpoint_reached = Some(true);
     error.metadata.insert(HTTP_STATUS_KEY, u64::from(status));
     if let Some(reason) = error_redaction::detail_from_body(body, credentials) {
         error.metadata.insert(PROVIDER_DETAIL_KEY, reason);
@@ -664,6 +682,64 @@ mod tests {
         assert!(!restricted_provider_ip(
             "2606:4700:4700::1111".parse().unwrap()
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dns_and_failed_connections_are_unreachable_but_policy_denials_are_not() {
+        let transport = ReqwestTransport {
+            resolver: Arc::new(ScriptedResolver::new([vec![]])),
+            ..ReqwestTransport::new(DestinationPolicy::Loopback)
+        };
+        // The resolver first returns an empty answer, then fails outright.
+        for _ in 0..2 {
+            let dns = transport
+                .validated_target("http://localhost/")
+                .await
+                .unwrap_err();
+            assert!(crate::retry::is_unreachable(&dns));
+        }
+        let denied = transport
+            .validated_target("http://example.test/")
+            .await
+            .unwrap_err();
+        assert!(!crate::retry::is_unreachable(&denied));
+
+        // With a bound but non-listening port, the OS may refuse the
+        // connection or drop the SYN. Both are failed connections.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}/", socket.local_addr().unwrap());
+        let failed = transport.redirect_location(&url).await.unwrap_err();
+        assert!(crate::retry::is_unreachable(&failed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connect_timeout_is_distinct_from_waiting_for_an_http_reply() {
+        // The same silent listener stalls TLS establishment for HTTPS,
+        // but only the response for plain HTTP. Exercise reqwest's typed
+        // errors rather than depending on any of its diagnostic messages.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let transport = ReqwestTransport::new(DestinationPolicy::Loopback);
+        let connect = transport
+            .redirect_location(&format!("https://{addr}/"))
+            .await
+            .unwrap_err();
+        assert_eq!(connect.kind, ProviderErrorKind::Timeout);
+        assert!(crate::retry::is_unreachable(&connect));
+
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .unwrap_err();
+        let timeout = map_reqwest_error(request);
+        assert_eq!(timeout.kind, ProviderErrorKind::Timeout);
+        assert!(!crate::retry::is_unreachable(&timeout));
     }
 
     #[tokio::test]

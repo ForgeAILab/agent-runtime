@@ -1620,6 +1620,11 @@ pub struct ProviderError {
     pub message: String,
     /// Whether retrying might succeed.
     pub retryable: bool,
+    /// Transport evidence about reaching the provider endpoint. Only an
+    /// explicit `Some(false)` (e.g. DNS or connect failure) permits waiting
+    /// out an outage. Unknown, including older records, is treated as reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_reached: Option<bool>,
     /// A provider-suggested minimum delay before retrying.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
@@ -1644,11 +1649,18 @@ impl ProviderError {
             kind,
             message: message.into(),
             retryable: false,
+            endpoint_reached: None,
             retry_after_ms: None,
             limit_resets_at_ms: None,
             credential_recovery: None,
             metadata: Metadata::new(),
         }
+    }
+    /// Records transport evidence. Do not infer a connection failure from
+    /// a missing response or a general request deadline.
+    pub fn with_endpoint_reached(mut self, reached: bool) -> Self {
+        self.endpoint_reached = Some(reached);
+        self
     }
     /// Marks the error retryable.
     pub fn retryable(mut self) -> Self {
@@ -2148,6 +2160,20 @@ pub trait Provider: Send + Sync + fmt::Debug {
 mod tests {
     use super::identity::{MAX_ID_LABEL_BYTES, MAX_IDENTITY_TOOLS};
     use super::*;
+
+    #[test]
+    fn connection_evidence_is_optional_and_round_trips() {
+        let old = serde_json::json!({"kind":"timeout", "message":"timeout", "retryable":true});
+        let error: ProviderError = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(error.endpoint_reached, None);
+        assert_eq!(serde_json::to_value(&error).unwrap(), old);
+        let offline = error.with_endpoint_reached(false).retry_after(500);
+        let stored = serde_json::to_value(&offline).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ProviderError>(stored).unwrap(),
+            offline
+        );
+    }
 
     fn identity_fixture() -> CacheIdentity {
         CacheIdentity::builder(

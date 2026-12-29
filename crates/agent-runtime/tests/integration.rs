@@ -36,6 +36,8 @@ mod lcm_unsigned_reasoning;
 mod local_tool_actions;
 #[path = "integration/obs_context_integration.rs"]
 mod obs_context_integration;
+#[path = "integration/offline_wait.rs"]
+mod offline_wait;
 #[path = "integration/parallel_tool_execution.rs"]
 mod parallel_tool_execution;
 #[path = "integration/reasoning_preservation.rs"]

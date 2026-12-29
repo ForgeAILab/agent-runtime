@@ -32,6 +32,7 @@ enum Behavior {
     UsageOnly,
     Started,
     BufferedProgress,
+    Offline,
     Reject(ProviderErrorKind),
 }
 
@@ -78,6 +79,8 @@ impl Provider for TestProvider {
         let behavior = self.behavior;
         match behavior {
             Behavior::NeverOpen => std::future::pending().await,
+            Behavior::Offline => Err(ProviderError::new(ProviderErrorKind::Timeout, "connect")
+                .with_endpoint_reached(false)),
             Behavior::Reject(kind) => {
                 let error = ProviderError::new(kind, "test rejection");
                 Err(if kind == ProviderErrorKind::LimitExhausted {
@@ -609,6 +612,67 @@ async fn quota_and_exhausted_transient_retries_switch_but_auth_does_not() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn available_fallback_precedes_offline_wait() {
+    let primary = TestProvider::new(Behavior::Offline);
+    let retry = RetryPolicy {
+        offline_wait_ms: 600_000,
+        ..RetryPolicy::default()
+    };
+    let (runtime, fallback) = runtime(primary.clone(), None, None, retry);
+    let observed = events(&runtime).await;
+    assert_eq!(primary.requests.lock().unwrap().len(), 3);
+    assert_eq!(fallback.requests().len(), 1);
+    assert!(observed.iter().any(|event| matches!(
+        event,
+        RuntimeEvent::ModelFallback {
+            reason: ModelFallbackReason::TransientFailure,
+            elapsed_ms: 600,
+            ..
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_candidate_offline_wait_respects_first_response_timeout() {
+    let backup = TestProvider::new(Behavior::Offline);
+    let route = RuntimeBuilder::new(ModelId::new("secondary"))
+        .provider(backup.clone())
+        .model_profile(profile("backup", "secondary", 16384))
+        .build()
+        .unwrap();
+    let runtime = RuntimeBuilder::new(ModelId::new("primary"))
+        .provider(TestProvider::new(Behavior::Reject(
+            ProviderErrorKind::Unavailable,
+        )))
+        .model_profile(profile("first", "primary", 32768))
+        .clock(Arc::new(TestClock(tokio::time::Instant::now())))
+        .retry(RetryPolicy {
+            offline_wait_ms: 600_000,
+            ..RetryPolicy::default()
+        })
+        .model_fallbacks(vec![route.model_route(Some(45_000))], None)
+        .build()
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let observed = events(&runtime).await;
+    assert_eq!(started.elapsed(), Duration::from_secs(45));
+    assert_eq!(backup.requests.lock().unwrap().len(), 4);
+    assert!(observed.iter().any(
+        |event| matches!(event, RuntimeEvent::ProviderAttemptFinished {
+        index: Some(3), max_attempts: None, retry_delay_ms: None,
+        error: Some(error), ..
+    } if error.kind == ProviderErrorKind::Timeout && error.endpoint_reached.is_none())
+    ));
+    assert!(matches!(
+        observed.last(),
+        Some(RuntimeEvent::TurnCompleted {
+            finish: TurnFinish::Failed,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn startup_budget_includes_retry_backoff() {
     let primary = TestProvider::new(Behavior::Reject(ProviderErrorKind::Server));
     let (runtime, fallback) = runtime(
@@ -619,6 +683,7 @@ async fn startup_budget_includes_retry_backoff() {
             max_attempts: 5,
             initial_backoff_ms: 60,
             max_backoff_ms: 1000,
+            offline_wait_ms: 0,
         },
     );
     let events = events(&runtime).await;

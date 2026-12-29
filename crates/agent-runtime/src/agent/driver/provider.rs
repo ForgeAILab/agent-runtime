@@ -920,10 +920,13 @@ impl Driver {
         turn_cancel: &Cancellation,
         turn: &Option<TurnId>,
         turn_deadline: Deadline,
+        has_next_route: bool,
         state: &Arc<Mutex<SessionState>>,
     ) -> ProviderTurnOutcome {
         use super::fallback::{FirstResponseBudget, wait_budget};
         use agent_runtime_core::event::ModelFallbackReason;
+        let retry = self.config.retry;
+        let mut offline_until = None;
         let fallback_enabled = !self.fallback_routes.is_empty();
         let mut startup = FirstResponseBudget::new(self.clock.as_ref(), None);
         let replay_safe = self.provider.pre_output_replay_safe(&request);
@@ -957,6 +960,7 @@ impl Driver {
                 };
             }
             let attempt_id = minter.attempt();
+            let max_attempts = (attempt_index < retry.max_attempts).then_some(retry.max_attempts);
             emitter.emit(
                 turn.clone(),
                 RuntimeEvent::ProviderAttemptStarted {
@@ -1584,7 +1588,7 @@ impl Driver {
                     RuntimeEvent::ProviderAttemptFinished {
                         attempt: attempt_id,
                         index: Some(attempt_index),
-                        max_attempts: Some(self.config.retry.max_attempts),
+                        max_attempts,
                         finish: FinishReason::Cancelled,
                         retryable: false,
                         error: None,
@@ -1621,11 +1625,28 @@ impl Driver {
                 let retryable = credential_recovery
                     || ordinary_retryable
                     || (argument_correction && correction_over_budget.is_none());
-                let retry_budget_available = self.config.retry.allows_retry(attempt_index);
-                let ordinary_retry_delay_ms = (ordinary_retryable && retry_budget_available)
-                    .then(|| self.config.retry.backoff_ms(attempt_index, &perr));
-                let remaining_before_retry = turn_deadline.remaining_millis(self.clock.as_ref());
-                let mut retry_delay_ms = if argument_correction {
+                let retry_budget_available = retry.allows_retry(attempt_index);
+                // Start the window at the first failed connection, not at
+                // budget exhaustion. Only the current failure can authorize
+                // another probe; never replenish the ordinary budget.
+                let offline_retry = if retry.offline_wait_ms > 0
+                    && retry.max_backoff_ms > 0
+                    && !has_next_route
+                    && !request_progress
+                    && !response_progress
+                    && is_unreachable(&perr)
+                {
+                    let until = *offline_until.get_or_insert_with(|| {
+                        Deadline::after(self.clock.as_ref(), retry.offline_wait_ms)
+                    });
+                    (!retry_budget_available && attempt_index < u32::MAX).then_some(until)
+                } else {
+                    None
+                };
+                let retry_deadline =
+                    offline_retry.map_or(turn_deadline, |until| turn_deadline.earliest(until));
+                let remaining_before_retry = retry_deadline.remaining_millis(self.clock.as_ref());
+                let mut wait_ms = if argument_correction {
                     (retry_budget_available
                         && correction_over_budget.is_none()
                         && remaining_before_retry.is_none_or(|remaining| remaining > 0))
@@ -1635,20 +1656,21 @@ impl Driver {
                     // contract before retry metadata existed. Keep that
                     // behavior unchanged and report the admitted zero delay.
                     Some(0)
+                } else if ordinary_retryable && retry_budget_available {
+                    Some(retry.backoff_ms(attempt_index, &perr))
                 } else {
-                    ordinary_retry_delay_ms.filter(|delay| {
-                        remaining_before_retry.is_none_or(|remaining| remaining > *delay)
-                    })
+                    offline_retry.map(|_| retry.max_backoff_ms)
                 };
                 if let (Some(delay), Some(remaining)) =
-                    (retry_delay_ms, startup.remaining(self.clock.as_ref()))
+                    (wait_ms, startup.remaining(self.clock.as_ref()))
                 {
-                    if delay >= remaining {
-                        retry_delay_ms = None;
+                    if delay >= remaining && remaining_before_retry.is_none_or(|ms| remaining < ms)
+                    {
+                        wait_ms = None;
                         tokio::select! {
                             biased;
                             _ = turn_cancel.cancelled() => {}
-                            _ = wait_budget(turn_deadline.remaining_millis(self.clock.as_ref())) => {}
+                            _ = wait_budget(retry_deadline.remaining_millis(self.clock.as_ref())) => {}
                             _ = wait_budget(Some(remaining)) => { startup_timeout = true; }
                         }
                         if startup_timeout {
@@ -1660,11 +1682,13 @@ impl Driver {
                     }
                 }
                 if startup_timeout {
-                    retry_delay_ms = None;
+                    wait_ms = None;
                 }
-                let retry_refused_by_deadline = ordinary_retry_delay_ms.is_some()
-                    && retry_delay_ms.is_none()
-                    && !credential_recovery;
+                // A final, partial interval waits out the earlier deadline
+                // but does not admit or announce a retry at the boundary.
+                let retry_delay_ms = wait_ms.filter(|delay| {
+                    remaining_before_retry.is_none_or(|remaining| remaining > *delay)
+                });
                 emitter.emit(
                     turn.clone(),
                     RuntimeEvent::ProviderAttemptOutputDiscarded {
@@ -1677,7 +1701,13 @@ impl Driver {
                     RuntimeEvent::ProviderAttemptFinished {
                         attempt: attempt_id,
                         index: Some(attempt_index),
-                        max_attempts: Some(self.config.retry.max_attempts),
+                        // Omit the denominator starting with the decision
+                        // that admits the first time-bounded extra attempt.
+                        max_attempts: if offline_retry.is_some() && retry_delay_ms.is_some() {
+                            None
+                        } else {
+                            max_attempts
+                        },
                         finish: if argument_correction && finish == FinishReason::Length {
                             FinishReason::Length
                         } else {
@@ -1694,7 +1724,33 @@ impl Driver {
                 if turn_cancel.is_cancelled() {
                     return ProviderTurnOutcome::Cancelled;
                 }
-                if turn_deadline.is_expired(self.clock.as_ref()) {
+                // Wait after reporting the decision. Recheck deadlines at
+                // wake-up too: scheduling or a clock jump can spend the
+                // remaining budget while a shorter backoff is in progress.
+                let mut deadline_elapsed = remaining_before_retry == Some(0);
+                if !deadline_elapsed && wait_ms.is_some_and(|ms| ms > 0) {
+                    tokio::select! {
+                        biased;
+                        _ = turn_cancel.cancelled() => return ProviderTurnOutcome::Cancelled,
+                        _ = wait_budget(retry_deadline.remaining_millis(self.clock.as_ref())) => {
+                            deadline_elapsed = true;
+                        }
+                        _ = wait_budget(startup.remaining(self.clock.as_ref())) => {
+                            startup_timeout = true;
+                        }
+                        _ = wait_budget(retry_delay_ms) => {}
+                    }
+                    if startup_timeout || startup.remaining(self.clock.as_ref()) == Some(0) {
+                        startup_timeout = true;
+                        perr = ProviderError::new(
+                            ProviderErrorKind::Timeout,
+                            "first-response timeout during retry backoff",
+                        );
+                    }
+                }
+                if (deadline_elapsed && retry_deadline == turn_deadline)
+                    || turn_deadline.is_expired(self.clock.as_ref())
+                {
                     return ProviderTurnOutcome::LimitReached {
                         limit: LimitKind::Time,
                         provider_error_kind: None,
@@ -1713,7 +1769,10 @@ impl Driver {
                     }
                     return ProviderTurnOutcome::Failed(perr);
                 }
-                if let Some(delay) = retry_delay_ms {
+                if retry_delay_ms.is_some()
+                    && !deadline_elapsed
+                    && !offline_retry.is_some_and(|until| until.is_expired(self.clock.as_ref()))
+                {
                     if let Some(corrected) = correction_request.take() {
                         request = corrected;
                         cache = None;
@@ -1722,24 +1781,6 @@ impl Driver {
                     }
                     if credential_recovery {
                         credential_recovery_used = true;
-                    }
-                    if ordinary_retryable && delay > 0 {
-                        // `retry_delay_ms` was admitted against the deadline
-                        // before the finish event was emitted. Keep the wait
-                        // cancellable, as before, and do not turn cancellation
-                        // into a provider-attempt failure.
-                        tokio::select! {
-                            _ = turn_cancel.cancelled() => {
-                                return ProviderTurnOutcome::Cancelled;
-                            }
-                            _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
-                            _ = wait_budget(startup.remaining(self.clock.as_ref())) => {
-                                if safe_to_advance {
-                                    return ProviderTurnOutcome::Fallback { error: ProviderError::new(ProviderErrorKind::Timeout, "first-response timeout during retry backoff"), reason: ModelFallbackReason::FirstResponseTimeout, elapsed_ms: startup.elapsed(self.clock.as_ref()) };
-                                }
-                                return ProviderTurnOutcome::Failed(ProviderError::new(ProviderErrorKind::Timeout, "first-response timeout during retry backoff"));
-                            }
-                        }
                     }
                     attempt_index += 1;
                     continue;
@@ -1756,25 +1797,6 @@ impl Driver {
                 if argument_correction && finish == FinishReason::Length {
                     return ProviderTurnOutcome::LimitReached {
                         limit: LimitKind::Output,
-                        provider_error_kind: None,
-                    };
-                }
-                if retry_refused_by_deadline {
-                    // Preserve the existing turn-deadline behavior: the
-                    // retry is not admitted (and therefore is not announced
-                    // as scheduled), but the turn remains cancellable while
-                    // the remaining deadline elapses.
-                    let wait_ms = remaining_before_retry.unwrap_or_default();
-                    if wait_ms > 0 {
-                        tokio::select! {
-                            _ = turn_cancel.cancelled() => {
-                                return ProviderTurnOutcome::Cancelled;
-                            }
-                            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
-                        }
-                    }
-                    return ProviderTurnOutcome::LimitReached {
-                        limit: LimitKind::Time,
                         provider_error_kind: None,
                     };
                 }
@@ -1845,7 +1867,7 @@ impl Driver {
                     RuntimeEvent::ProviderAttemptFinished {
                         attempt: attempt_id,
                         index: Some(attempt_index),
-                        max_attempts: Some(self.config.retry.max_attempts),
+                        max_attempts,
                         finish,
                         retryable: false,
                         error: None,
@@ -1858,7 +1880,7 @@ impl Driver {
             return ProviderTurnOutcome::Success {
                 attempt: attempt_id,
                 attempt_index,
-                max_attempts: self.config.retry.max_attempts,
+                max_attempts,
                 attempt_visible_output,
                 text,
                 reasoning: reasoning.into_parts(),

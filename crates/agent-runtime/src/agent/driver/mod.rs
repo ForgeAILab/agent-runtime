@@ -72,7 +72,7 @@ use crate::harness::{
     SEMANTIC_SUMMARY_IDLE_COMPACTION_PURPOSE, ToolOutputView, TurnCommitView,
 };
 use crate::ids::IdMinter;
-use crate::provider::retry::is_retryable;
+use crate::provider::retry::{is_retryable, is_unreachable};
 use crate::runtime::emitter::EventEmitter;
 use crate::runtime::inject::{InjectedContent, InjectionQueue, UnresolvedInjections};
 use crate::runtime::journal::AcceptanceSaveError;
@@ -407,7 +407,7 @@ enum ProviderTurnOutcome {
     Success {
         attempt: agent_runtime_core::ids::AttemptId,
         attempt_index: u32,
-        max_attempts: u32,
+        max_attempts: Option<u32>,
         attempt_visible_output: bool,
         text: String,
         reasoning: Vec<ContentPart>,

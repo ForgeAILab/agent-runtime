@@ -229,6 +229,7 @@ async fn admitted_retry_reports_effective_exponential_delay() {
             max_attempts: 2,
             initial_backoff_ms: 17,
             max_backoff_ms: 100,
+            offline_wait_ms: 0,
         })
         .build()
         .unwrap();
@@ -288,6 +289,7 @@ async fn admitted_retry_reports_provider_directed_delay() {
             max_attempts: 2,
             initial_backoff_ms: 5,
             max_backoff_ms: 100,
+            offline_wait_ms: 0,
         })
         .build()
         .unwrap();
@@ -325,6 +327,7 @@ async fn retry_delay_is_absent_when_turn_deadline_refuses_attempt() {
         max_attempts: 2,
         initial_backoff_ms: 100,
         max_backoff_ms: 100,
+        offline_wait_ms: 0,
     };
     let observer = RecordingObserver::shared();
     let runtime = RuntimeBuilder::new(ModelId::new("fake"))
@@ -383,6 +386,7 @@ async fn deadline_refused_retry_wait_remains_cancellable() {
         max_attempts: 2,
         initial_backoff_ms: 10_000,
         max_backoff_ms: 10_000,
+        offline_wait_ms: 0,
     };
     let runtime = RuntimeBuilder::new(ModelId::new("fake"))
         .model_profile(agent_runtime_testkit::scenarios::fake_model_profile())
@@ -1049,6 +1053,7 @@ async fn retry_backoff_stops_promptly_on_cancellation() {
             max_attempts: 2,
             initial_backoff_ms: 1,
             max_backoff_ms: 10_000,
+            offline_wait_ms: 0,
         })
         .build()
         .unwrap();

@@ -1526,9 +1526,10 @@ pub enum RuntimeEvent {
         /// live provider loop. Older journals may omit this metadata.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
-        /// Configured total number of provider attempts, including the first
-        /// attempt, when emitted by the live provider loop. Older journals may
-        /// omit this metadata.
+        /// Ordinary attempt budget, including the first. Omitted starting
+        /// with admission of the first extra offline retry, and on all extra
+        /// attempts: display the index without a total. Older journals may
+        /// also omit this metadata.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_attempts: Option<u32>,
         /// The finish reason.

@@ -182,6 +182,7 @@ pub(crate) fn sanitize_with_message(
         }
     }
     sanitized.retryable = error.retryable;
+    sanitized.endpoint_reached = error.endpoint_reached;
     sanitized.retry_after_ms = error.retry_after_ms;
     sanitized.limit_resets_at_ms = error.limit_resets_at_ms;
     sanitized.credential_recovery = error.credential_recovery;
@@ -346,6 +347,17 @@ mod tests {
         assert_eq!(reason, format!("{}…", "é".repeat(299)));
         assert_eq!(credentials.reason(&format!("{long}query-secret")), None);
         assert_eq!(credentials.reason("query-\0secret"), None);
+    }
+
+    #[test]
+    fn redaction_preserves_connection_evidence_and_retry_hints() {
+        let error = ProviderError::new(ProviderErrorKind::Timeout, "private transport details")
+            .with_endpoint_reached(false)
+            .retry_after(123);
+        let sanitized = sanitize(error, &credentials());
+        assert!(crate::retry::is_unreachable(&sanitized));
+        assert_eq!(sanitized.retry_after_ms, Some(123));
+        assert!(!sanitized.message.contains("private"));
     }
 
     #[test]

@@ -15,12 +15,17 @@ const RATE_LIMIT_FLOOR_MS: u64 = 2_000;
 /// A retry policy for provider attempts.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
-    /// The maximum number of attempts (including the first).
+    /// The ordinary attempt budget (including the first).
     pub max_attempts: u32,
     /// The initial backoff, doubled each attempt.
     pub initial_backoff_ms: u64,
-    /// A cap on the computed backoff.
+    /// A cap on the computed backoff and the interval between offline retries.
     pub max_backoff_ms: u64,
+    /// Time from the first confirmed connection failure during which a
+    /// request may retry beyond `max_attempts`. Ordinary attempts count
+    /// toward elapsed time. Zero (the default) or a zero backoff cap disables
+    /// extra attempts. An available fallback takes precedence.
+    pub offline_wait_ms: u64,
 }
 
 impl Default for RetryPolicy {
@@ -29,6 +34,7 @@ impl Default for RetryPolicy {
             max_attempts: 3,
             initial_backoff_ms: 200,
             max_backoff_ms: 30_000,
+            offline_wait_ms: 0,
         }
     }
 }
@@ -40,6 +46,7 @@ impl RetryPolicy {
             max_attempts: 1,
             initial_backoff_ms: 0,
             max_backoff_ms: 0,
+            offline_wait_ms: 0,
         }
     }
 
@@ -49,12 +56,13 @@ impl RetryPolicy {
             max_attempts: max_attempts.max(1),
             initial_backoff_ms: 0,
             max_backoff_ms: 0,
+            offline_wait_ms: 0,
         }
     }
 
-    /// Whether another attempt is allowed after `attempt_index` (0-based).
+    /// Whether another ordinary attempt is allowed after `attempt_index` (0-based).
     pub fn allows_retry(&self, attempt_index: u32) -> bool {
-        attempt_index + 1 < self.max_attempts
+        attempt_index.saturating_add(1) < self.max_attempts
     }
 
     /// The backoff before the attempt following `attempt_index`.
@@ -68,13 +76,30 @@ impl RetryPolicy {
             .saturating_mul(2u64.saturating_pow(attempt_index));
         let base = exp.min(self.max_backoff_ms);
         if let Some(retry_after) = err.retry_after_ms {
-            return retry_after.max(base);
+            let delay = retry_after.max(base);
+            // Hosts may raise the delay for a failed connection. In offline
+            // mode that hint cannot postpone a probe beyond the cap.
+            return if self.offline_wait_ms > 0 && is_unreachable(err) {
+                delay.min(self.max_backoff_ms)
+            } else {
+                delay
+            };
         }
         if err.kind == ProviderErrorKind::RateLimited {
             return base.max(RATE_LIMIT_FLOOR_MS.min(self.max_backoff_ms));
         }
         base
     }
+}
+
+/// Only a transport-confirmed failure to establish a connection can use
+/// the offline window. Network and timeout also cover post-connect errors.
+pub fn is_unreachable(err: &ProviderError) -> bool {
+    err.endpoint_reached == Some(false)
+        && matches!(
+            err.kind,
+            ProviderErrorKind::Network | ProviderErrorKind::Timeout
+        )
 }
 
 /// Whether a provider error is worth retrying.
@@ -115,6 +140,28 @@ mod tests {
     }
 
     #[test]
+    fn only_offline_connection_hints_are_capped() {
+        let normal = RetryPolicy::default();
+        assert_eq!(normal.offline_wait_ms, 0);
+        assert_eq!(RetryPolicy::none().offline_wait_ms, 0);
+        assert_eq!(RetryPolicy::immediate(2).offline_wait_ms, 0);
+        let policy = RetryPolicy {
+            offline_wait_ms: 600_000,
+            ..normal
+        };
+        let timeout = ProviderError::new(ProviderErrorKind::Timeout, "timeout").retry_after(45_000);
+        assert_eq!(policy.backoff_ms(0, &timeout), 45_000);
+        let connect = timeout.with_endpoint_reached(false);
+        assert_eq!(normal.backoff_ms(0, &connect), 45_000);
+        assert_eq!(policy.backoff_ms(0, &connect), 30_000);
+        assert_eq!(policy.backoff_ms(0, &connect.retry_after(500)), 500);
+        let server =
+            ProviderError::new(ProviderErrorKind::Server, "503").with_endpoint_reached(false);
+        assert!(!is_unreachable(&server));
+        assert_eq!(policy.backoff_ms(0, &server.retry_after(45_000)), 45_000);
+    }
+
+    #[test]
     fn a_spent_window_is_never_retried_even_if_flagged() {
         let spent = ProviderError::new(ProviderErrorKind::LimitExhausted, "spent");
         assert!(!is_retryable(&spent));
@@ -130,6 +177,7 @@ mod tests {
             max_attempts: 5,
             initial_backoff_ms: 100,
             max_backoff_ms: 10_000,
+            offline_wait_ms: 0,
         };
         let e = ProviderError::new(ProviderErrorKind::Server, "500");
         assert_eq!(policy.backoff_ms(0, &e), 100);
@@ -146,6 +194,7 @@ mod tests {
             max_attempts: 3,
             initial_backoff_ms: 100,
             max_backoff_ms: 30_000,
+            offline_wait_ms: 0,
         };
         let e = ProviderError::new(ProviderErrorKind::RateLimited, "429");
         assert_eq!(policy.backoff_ms(0, &e), RATE_LIMIT_FLOOR_MS);

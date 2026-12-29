@@ -7,6 +7,22 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+### Added
+
+- `RetryPolicy::offline_wait_ms` lets a turn wait out a lost connection after
+  ordinary attempts run out. The window starts at the first connection failure
+  and defaults to zero. Transports can mark DNS and connect failures with
+  `ProviderError::with_endpoint_reached(false)`; older errors remain readable
+  and do not trigger the wait. `ProviderAttemptFinished` keeps the real index
+  and admitted delay but omits `max_attempts` from the first extra retry
+  decision onward.
+
+### Changed
+
+- **Breaking:** Full `RetryPolicy` and `ProviderError` struct literals need
+  `offline_wait_ms: 0` and `endpoint_reached: None`, respectively, to keep the
+  previous behavior.
+
 ## [0.17.0] - 2026-12-28
 
 ### Added

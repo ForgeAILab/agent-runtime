@@ -1496,6 +1496,7 @@ impl TurnMachine {
                     &turn_cancel,
                     &turn,
                     turn_deadline,
+                    self.fallback_index < driver.fallback_routes.len(),
                     &state,
                 )
                 .await;
@@ -1646,7 +1647,7 @@ impl TurnMachine {
                             RuntimeEvent::ProviderAttemptFinished {
                                 attempt,
                                 index: Some(attempt_index),
-                                max_attempts: Some(max_attempts),
+                                max_attempts,
                                 finish,
                                 retryable: false,
                                 error: None,
@@ -1704,7 +1705,7 @@ impl TurnMachine {
                         RuntimeEvent::ProviderAttemptFinished {
                             attempt: attempt.clone(),
                             index: Some(attempt_index),
-                            max_attempts: Some(max_attempts),
+                            max_attempts,
                             finish,
                             retryable: false,
                             error: None,
