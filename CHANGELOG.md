@@ -60,6 +60,9 @@ contain breaking changes and are coordinated with consumer proposals.
 - **Breaking:** `CompactionPolicy` struct literals need `user_bound_chars: 4_000`,
   `assistant_bound_chars: 1_000` and `tool_result_bound_chars: 200` for the
   new defaults. `CompactionPolicy::new` is unchanged and sets all three.
+- Command providers, CLI agents and stdio MCP now use `process-wrap` 10.
+  Cleanup stops helpers even if the leader exits first and a helper keeps
+  the output pipe open. This removes `command-group` and `nix` 0.27.
 
 ## [0.18.0] - 2026-12-29
 

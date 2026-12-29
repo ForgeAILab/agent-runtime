@@ -11,8 +11,15 @@ fn process_hosting_is_optional_and_facade_gated() {
 
     assert!(provider_manifest.contains("default = []"));
     assert!(provider_manifest.contains("command-provider = ["));
-    assert!(provider_manifest.contains("command-group = {"));
-    assert!(provider_manifest.contains("optional = true"));
+    assert!(provider_manifest.contains("\"agent-runtime-core/process-group\""));
+    let core = fs::read_to_string(manifest_dir.join("../agent-runtime-core/Cargo.toml"))
+        .expect("read core manifest");
+    assert!(core.contains("process-group = [\"dep:process-wrap\""));
+    assert!(
+        core.lines()
+            .any(|line| line.starts_with("process-wrap = { version = \"10\"")
+                && line.contains("optional = true"))
+    );
     assert!(
         runtime_manifest
             .contains("command-provider = [\"agent-runtime-provider/command-provider\"]")

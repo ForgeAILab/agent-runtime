@@ -156,14 +156,13 @@ impl CodexBackend {
 
     /// Runs codex --version; supports >=0.158.0 and <0.200.0.
     pub async fn preflight(&self) -> Result<(), RuntimeError> {
-        let output = Command::new(&self.config.program)
+        let mut command = Command::new(&self.config.program);
+        command
             .arg("--version")
             .current_dir(&self.config.cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .envs(&self.config.extra_env)
-            .output()
+            .envs(&self.config.extra_env);
+        let output = process::output(command)
             .await
             .map_err(|e| RuntimeError::config(format!("could not run Codex preflight: {e}")))?;
         let stdout = String::from_utf8_lossy(&output.stdout);

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use agent_runtime::agent::external::{ExternalAgentEvent, ExternalTurnStream};
 use agent_runtime_core::cancel::Cancellation;
 use agent_runtime_core::error::RuntimeError;
+use agent_runtime_core::process::ChildGroup;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
@@ -110,23 +111,20 @@ where
         .current_dir(&launch.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     for name in &launch.env_remove {
         command.env_remove(name);
     }
     command.envs(&launch.env);
-    #[cfg(unix)]
-    command.process_group(0);
 
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = ChildGroup::spawn(command).map_err(|error| {
         RuntimeError::config(format!(
             "could not start {cli} ({}): {error}",
             launch.program.display()
         ))
     })?;
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let stdout = child.stdout().expect("stdout is piped");
+    let mut stderr = child.stderr().expect("stderr is piped");
 
     let stderr_tail = Arc::new(Mutex::new(Vec::<u8>::new()));
     let stderr_sink = stderr_tail.clone();
@@ -149,7 +147,6 @@ where
         let _guard = guard;
         let mut lines = BufReader::new(stdout);
         let mut line = Vec::new();
-        let mut terminated = false;
         loop {
             line.clear();
             let read = tokio::select! {
@@ -159,8 +156,7 @@ where
                     // The driver maps any event after cancellation to a
                     // cancelled finish.
                     yield ExternalAgentEvent::Failed { message: format!("{cli} turn cancelled") };
-                    terminated = true;
-                    break;
+                    return;
                 }
                 read = lines.read_until(b'\n', &mut line) => read,
             };
@@ -171,8 +167,7 @@ where
                     yield ExternalAgentEvent::Failed {
                         message: format!("{cli} wrote a stdout line over {MAX_LINE_BYTES} bytes"),
                     };
-                    terminated = true;
-                    break;
+                    return;
                 }
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&line);
@@ -181,15 +176,13 @@ where
                         continue;
                     }
                     for event in decoder.decode(text) {
-                        let terminal = event.is_terminal();
-                        yield event;
-                        if terminal {
-                            terminated = true;
-                            break;
+                        // A consumer may stop polling as soon as it sees a terminal.
+                        if event.is_terminal() {
+                            kill_group(&mut child).await;
+                            yield event;
+                            return;
                         }
-                    }
-                    if terminated {
-                        break;
+                        yield event;
                     }
                 }
                 Err(error) => {
@@ -197,58 +190,60 @@ where
                     yield ExternalAgentEvent::Failed {
                         message: format!("could not read {cli} output: {error}"),
                     };
-                    terminated = true;
-                    break;
+                    return;
                 }
             }
         }
-        if terminated {
-            // The answer is in; do not let a lingering CLI or MCP child
-            // outlive the turn.
-            kill_group(&mut child).await;
-            stderr_task.abort();
-        } else {
-            let code = child.wait().await.ok().and_then(|status| status.code());
-            let _ = stderr_task.await;
-            let tail = stderr_tail.lock().expect("stderr tail poisoned").clone();
-            let exit = ProcessExit {
-                code,
-                stderr_tail: String::from_utf8_lossy(&tail).into_owned(),
-            };
-            for event in decoder.finish(exit) {
-                let terminal = event.is_terminal();
-                yield event;
-                if terminal {
-                    break;
-                }
+        let code = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                kill_group(&mut child).await;
+                yield ExternalAgentEvent::Failed { message: format!("{cli} turn cancelled") };
+                return;
+            }
+            status = child.wait() => status.ok().and_then(|status| status.code()),
+        };
+        let _ = stderr_task.await;
+        let tail = stderr_tail.lock().expect("stderr tail poisoned").clone();
+        let exit = ProcessExit {
+            code,
+            stderr_tail: String::from_utf8_lossy(&tail).into_owned(),
+        };
+        for event in decoder.finish(exit) {
+            let terminal = event.is_terminal();
+            yield event;
+            if terminal {
+                break;
             }
         }
     };
     Ok(Box::pin(stream))
 }
 
-async fn kill_group(child: &mut tokio::process::Child) {
+async fn kill_group(child: &mut ChildGroup) {
     #[cfg(unix)]
-    if let Some(pgid) = child_group(child) {
-        // Signal before waiting: the unreaped child pins this id, even if it
-        // has already exited. Never cache the id across a wait/try_wait.
-        // Use the OS API directly: a negative pid passed to an external `kill`
-        // can be interpreted as an option rather than as the intended group.
-        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::TERM);
-    }
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+    child.terminate().await;
+    let _ = child.kill().await;
 }
 
-#[cfg(unix)]
-fn child_group(child: &tokio::process::Child) -> Option<rustix::process::Pid> {
-    // run() successfully spawned this child with process_group(0), so its pid
-    // is also its private pgid. Tokio clears id() after reaping. Reject the
-    // special ids explicitly; in particular, kill(-1, ...) is a broadcast.
-    let pid = i32::try_from(child.id()?).ok().filter(|pid| *pid > 1)?;
-    let pgid = rustix::process::Pid::from_raw(pid)?;
-    (pgid != rustix::process::getpgrp() && rustix::process::getpgid(Some(pgid)).ok()? == pgid)
-        .then_some(pgid)
+#[cfg(any(feature = "claude", feature = "codex"))]
+pub(crate) async fn output(mut command: Command) -> std::io::Result<std::process::Output> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = ChildGroup::spawn(command)?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut out = child.stdout().expect("piped stdout");
+    let mut err = child.stderr().expect("piped stderr");
+    let (status, _, _) = tokio::try_join!(
+        child.wait(),
+        out.read_to_end(&mut stdout),
+        err.read_to_end(&mut stderr)
+    )?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 #[cfg(test)]
@@ -332,6 +327,97 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signal_exit_is_not_an_exit_code_even_with_an_inherited_stderr() {
+        let events = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            collect(
+                sh("/bin/sleep 10 >/dev/null & kill -TERM $$"),
+                Cancellation::new(),
+            ),
+        )
+        .await
+        .expect("did not close the descendant's stderr");
+        assert!(
+            matches!(events.as_slice(), [ExternalAgentEvent::Failed { message }] if message.contains("terminated by a signal"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drop_and_cancel_kill_stubborn_writers_after_leader_exit() {
+        use rustix::process::{Pid, test_kill_process};
+        use std::time::Duration;
+
+        for cancel_turn in [false, true] {
+            let cancel = Cancellation::new();
+            let launch = sh("trap '' TERM; /bin/sleep 10 & echo $$ $!; exit 0");
+            let mut stream = run("sh", launch, Lines, cancel.clone(), ()).unwrap();
+            let Some(ExternalAgentEvent::Text { text }) = stream.next().await else {
+                panic!("missing process ids");
+            };
+            let (leader, writer) = text.split_once(' ').unwrap();
+            let leader = Pid::from_raw(leader.parse().unwrap()).unwrap();
+            let writer = Pid::from_raw(writer.parse().unwrap()).unwrap();
+            if cancel_turn {
+                cancel.cancel(agent_runtime_core::cancel::CancelReason::UserRequested);
+                assert!(matches!(
+                    stream.next().await,
+                    Some(ExternalAgentEvent::Failed { .. })
+                ));
+            }
+            drop(stream);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while test_kill_process(leader).is_ok() || test_kill_process(writer).is_ok() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("leader or descendant was left behind");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellation_after_stdout_eof_interrupts_the_exit_wait() {
+        use std::time::Duration;
+        let cancel = Cancellation::new();
+        let mut stream = run(
+            "sh",
+            sh("exec 1>&-; /bin/sleep 10"),
+            Lines,
+            cancel.clone(),
+            (),
+        )
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), stream.next())
+                .await
+                .is_err()
+        );
+        cancel.cancel(agent_runtime_core::cancel::CancelReason::UserRequested);
+        let event = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap();
+        assert!(
+            matches!(event, Some(ExternalAgentEvent::Failed { message }) if message.contains("cancelled"))
+        );
+    }
+
+    #[cfg(all(unix, any(feature = "claude", feature = "codex")))]
+    #[tokio::test]
+    async fn preflight_preserves_status_and_closes_inherited_pipes() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo version; /bin/sleep 10 & exit 7"]);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), output(command))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(7));
+        assert_eq!(result.stdout, b"version\n");
+    }
+
     #[tokio::test]
     async fn stdin_is_closed() {
         let events = collect(sh("cat; echo done"), Cancellation::new()).await;
@@ -376,6 +462,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "run in a sacrificial group by group_cleanup_does_not_signal_the_parent_group"]
     async fn group_signal_probe() {
+        use agent_runtime_core::process::child_group;
         use rustix::process::{Pid, getpgid, getpgrp};
         use std::time::Duration;
 
@@ -385,7 +472,7 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .expect("sibling");
-        assert_eq!(child_group(&sibling), None);
+        assert_eq!(child_group(sibling.id()), None);
 
         for terminal in [false, true] {
             let marker =
@@ -445,19 +532,16 @@ mod tests {
 
         // Waiting clears the group authority. Repeated cleanup cannot signal
         // an id which may now have been reused by an unrelated process.
-        let mut child = Command::new("/bin/sleep")
-            .arg("15")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .expect("private child");
+        let mut command = Command::new("/bin/sleep");
+        command.arg("15");
+        let mut child = ChildGroup::spawn(command).expect("private child");
         let pid = Pid::from_raw(i32::try_from(child.id().expect("child pid")).expect("pid range"))
             .expect("positive pid");
-        assert_eq!(child_group(&child), Some(pid));
+        assert_eq!(child_group(child.id()), Some(pid));
         assert_eq!(getpgid(Some(pid)).expect("private group"), pid);
         kill_group(&mut child).await;
         assert_eq!(child.id(), None);
-        assert_eq!(child_group(&child), None);
+        assert_eq!(child_group(child.id()), None);
         kill_group(&mut child).await;
         assert!(sibling.try_wait().expect("sibling status").is_none());
         sibling.kill().await.expect("reap sibling");

@@ -16,7 +16,7 @@ workspace = true
 # a local command, and it carries the lighter dependency set.
 default = ["stdio"]
 # Spawn a server as a child process and speak the protocol over its stdio.
-stdio = ["rmcp/transport-child-process"]
+stdio = ["rmcp/transport-async-rw", "agent-runtime-core/process-group", "tokio/process"]
 # Reach a server over streamable HTTP. Pulls a TLS-capable HTTP client, so it
 # stays opt-in. `dep:http` is only for building the header names and values the
 # transport config takes.
@@ -43,9 +43,7 @@ rmcp = { version = "3.1", default-features = false, features = ["client"] }
 http = { version = "1", optional = true }
 
 [dev-dependencies]
-# The in-process fake server the conformance suite runs against. `server` and
-# `transport-async-rw` are dev-only: a duplex stream needs no child process and
-# no socket, which is what keeps the default test run hermetic.
+# The in-process conformance server uses a duplex stream, even without stdio.
 rmcp = { version = "3.1", default-features = false, features = [
     "client",
     "server",

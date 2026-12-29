@@ -146,7 +146,7 @@ impl ClaudeCodeBackend {
             .arg("--version")
             .current_dir(&self.config.cwd)
             .envs(&self.config.env);
-        let output = command.output().await.map_err(|error| {
+        let output = process::output(command).await.map_err(|error| {
             RuntimeError::config(format!(
                 "could not run Claude Code preflight ({}): {error}",
                 self.config.program.display()

@@ -14,7 +14,7 @@ categories.workspace = true
 default = []
 reqwest-transport = ["dep:reqwest", "tokio/net"]
 command-provider = [
-    "dep:command-group",
+    "agent-runtime-core/process-group",
     "dep:thiserror",
     "dep:zeroize",
     "tokio/io-util",
@@ -36,7 +36,6 @@ futures-core.workspace = true
 futures-util.workspace = true
 async-stream.workspace = true
 tokio = { workspace = true, features = ["time"] }
-command-group = { version = "5.0.1", features = ["with-tokio"], optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "process", "sync", "rt", "macros", "time", "rt-multi-thread", "test-util"] }

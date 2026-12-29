@@ -643,6 +643,85 @@ async fn early_stream_drop_and_normal_terminal_cleanup_descendants() {
     ));
 }
 
+// The shell exits, but the descendant inherits both pipes. Waiting for EOF
+// before handling cancellation would leave the attempt stuck for ten seconds.
+fn orphaned_writer() -> (CommandProvider, PathBuf, PathBuf) {
+    let leader = temporary_path("leader");
+    let writer = temporary_path("writer");
+    let script = format!(
+        "echo $$ > '{}'; /bin/sleep 10 & echo $! > '{}'; exit 0",
+        leader.display(),
+        writer.display()
+    );
+    let provider = command_provider(
+        script,
+        Arc::new(FixtureAdapter::new(capabilities(false)).with_probe()),
+        CommandLimits::default(),
+    );
+    (provider, leader, writer)
+}
+
+async fn assert_reaped(leader: u32) {
+    for _ in 0..80 {
+        if !std::process::Command::new("/bin/kill")
+            .args(["-0", &leader.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("leader {leader} still exists, possibly a zombie");
+}
+
+#[tokio::test]
+async fn cancellation_deadline_and_unpolled_drop_stop_orphaned_writers() {
+    for reason in [
+        Some(ProviderErrorKind::Cancelled),
+        Some(ProviderErrorKind::Timeout),
+        None,
+    ] {
+        let (provider, leader, writer) = orphaned_writer();
+        let mut ctx = context();
+        let cancel = ctx.cancel.clone();
+        if reason == Some(ProviderErrorKind::Timeout) {
+            ctx.deadline = Deadline::after(&SystemClock, 500);
+        }
+        let mut stream = provider.stream(request(), ctx).await.unwrap();
+        let leader = read_pid(&leader).await;
+        let writer = read_pid(&writer).await;
+        if let Some(kind) = reason {
+            if kind == ProviderErrorKind::Cancelled {
+                cancel.cancel(CancelReason::UserRequested);
+            }
+            let terminal = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap();
+            assert!(
+                matches!(terminal, Some(ProviderStreamEvent::Error { error }) if error.kind == kind)
+            );
+        }
+        drop(stream);
+        assert_reaped(leader).await;
+        wait_until_dead(writer).await;
+    }
+}
+
+#[tokio::test]
+async fn dropping_preflight_stops_an_orphaned_writer_and_reaps_the_leader() {
+    let (provider, leader, writer) = orphaned_writer();
+    let probe = tokio::spawn(async move { provider.preflight().await });
+    let leader = read_pid(&leader).await;
+    let writer = read_pid(&writer).await;
+    probe.abort();
+    assert!(probe.await.unwrap_err().is_cancelled());
+    assert_reaped(leader).await;
+    wait_until_dead(writer).await;
+}
+
 #[tokio::test]
 async fn preflight_is_explicit_bounded_and_versioned() {
     let marker = temporary_path("probe-marker");
@@ -716,7 +795,7 @@ fn temporary_path(label: &str) -> PathBuf {
 async fn read_pid(path: &PathBuf) -> u32 {
     for _ in 0..40 {
         if let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(pid) = text.parse()
+            && let Ok(pid) = text.trim().parse()
         {
             let _ = std::fs::remove_file(path);
             return pid;

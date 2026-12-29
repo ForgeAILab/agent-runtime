@@ -12,6 +12,7 @@ categories.workspace = true
 
 [features]
 test-support = []
+process-group = ["dep:process-wrap", "dep:rustix", "tokio/process"]
 # Temporary, opt-in export for the unpublished physical-disk harness.
 external-agent = []
 
@@ -34,6 +35,10 @@ tokio = { workspace = true }
 tokio-util.workspace = true
 zeroize.workspace = true
 sha2.workspace = true
+process-wrap = { version = "10", features = ["tokio1"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"], optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "rt-multi-thread"] }

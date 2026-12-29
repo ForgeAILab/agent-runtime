@@ -75,6 +75,9 @@ pub mod journal;
 pub mod manifest;
 pub mod metadata;
 pub mod observer;
+#[cfg(feature = "process-group")]
+#[doc(hidden)]
+pub mod process;
 pub mod provider;
 pub mod provider_credential;
 pub mod security;

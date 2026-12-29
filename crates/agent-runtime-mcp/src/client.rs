@@ -210,11 +210,9 @@ impl McpClient {
 
         let process = stdio_command(command, args, env, cwd.as_deref());
 
-        let transport = rmcp::transport::TokioChildProcess::new(process).map_err(|error| {
-            McpError::Startup {
-                server: config.name.clone(),
-                reason: error.to_string(),
-            }
+        let transport = stdio::Server::spawn(process).map_err(|error| McpError::Startup {
+            server: config.name.clone(),
+            reason: error.to_string(),
         })?;
 
         let service =
@@ -278,6 +276,64 @@ impl McpClient {
             server: config.name.clone(),
             feature: config.transport.feature(),
         })
+    }
+}
+
+// Keep rmcp's wire transport, but own the process until the whole group is
+// stopped. Its child transport considers a leader exit sufficient for close.
+#[cfg(feature = "stdio")]
+mod stdio {
+    use std::io;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use agent_runtime_core::process::ChildGroup;
+    use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
+    use rmcp::transport::Transport;
+    use rmcp::transport::async_rw::AsyncRwTransport;
+    use tokio::process::{ChildStdin, ChildStdout, Command};
+
+    pub(super) struct Server {
+        io: AsyncRwTransport<RoleClient, ChildStdout, ChildStdin>,
+        child: ChildGroup,
+    }
+
+    impl Server {
+        pub(super) fn spawn(mut command: Command) -> io::Result<Self> {
+            command.stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut child = ChildGroup::spawn(command)?;
+            let stdout = child.stdout().expect("piped stdout");
+            let stdin = child.stdin().expect("piped stdin");
+            Ok(Self {
+                io: AsyncRwTransport::new(stdout, stdin),
+                child,
+            })
+        }
+    }
+
+    impl Transport<RoleClient> for Server {
+        type Error = io::Error;
+
+        fn send(
+            &mut self,
+            message: TxJsonRpcMessage<RoleClient>,
+        ) -> impl Future<Output = io::Result<()>> + Send + 'static {
+            self.io.send(message)
+        }
+
+        async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+            self.io.receive().await
+        }
+
+        async fn close(&mut self) -> io::Result<()> {
+            self.io.close().await?;
+            // Preserve rmcp's three-second grace period after closing stdin.
+            match tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await {
+                Ok(status) => status?,
+                Err(_) => self.child.kill().await?,
+            };
+            Ok(())
+        }
     }
 }
 
@@ -467,6 +523,45 @@ mod tests {
         assert_eq!(stdout, "AGENT_RUNTIME_MCP_EXPLICIT=present\n");
         assert!(!stdout.contains("PATH="));
         assert!(!stdout.contains("HOME="));
+    }
+
+    #[cfg(all(feature = "stdio", unix))]
+    #[tokio::test]
+    async fn stdio_shutdown_and_drop_stop_helpers_holding_the_server_pipes() {
+        for shutdown in [true, false] {
+            let path =
+                std::env::temp_dir().join(format!("mcp-stdio-{}-{shutdown}", std::process::id()));
+            let script = r#"
+                read -r request || exit 1
+                /bin/sleep 10 & echo "$!" > "$1"
+                echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"test","version":"1"}}}'
+                read -r initialized
+                exit 0
+            "#;
+            let config = McpServerConfig::stdio("test", "/bin/sh")
+                .with_args(["-c", script, "server", path.to_str().unwrap()])
+                .with_startup_timeout(Duration::from_secs(2));
+            let connection = McpClient::new().connect(&config).await.unwrap();
+            let pid = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            if shutdown {
+                connection.shutdown().await.unwrap();
+            }
+            drop(connection);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while std::process::Command::new("/bin/kill")
+                    .args(["-0", pid.trim()])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+                {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("MCP helper survived its server");
+        }
     }
 
     fn config() -> McpServerConfig {

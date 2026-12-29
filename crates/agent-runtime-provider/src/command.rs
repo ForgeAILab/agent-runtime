@@ -18,12 +18,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_runtime_core::clock::SystemClock;
+use agent_runtime_core::process::ChildGroup;
 use agent_runtime_core::provider::{
     Capabilities, ModelDescriptor, ModelId, Provider, ProviderCallContext, ProviderError,
     ProviderErrorKind, ProviderRequest, ProviderStream, ProviderStreamEvent,
 };
 use async_trait::async_trait;
-use command_group::{AsyncCommandGroup, AsyncGroupChild};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -646,28 +646,25 @@ async fn start_attempt(
         stdin,
         decoder,
     } = attempt;
-    let mut command = build_command(&process, &args, true);
-    let mut group = command.group();
-    group.kill_on_drop(true);
-    let mut child = group.spawn().map_err(|_| {
+    let mut child = ChildGroup::spawn(build_command(&process, &args, true)).map_err(|_| {
         provider_error(
             ProviderErrorKind::Network,
             "command provider process could not be started",
         )
     })?;
-    let stdin_handle = child.inner().stdin.take().ok_or_else(|| {
+    let stdin_handle = child.stdin().ok_or_else(|| {
         provider_error(
             ProviderErrorKind::Network,
             "command provider stdin pipe is unavailable",
         )
     })?;
-    let stdout = child.inner().stdout.take().ok_or_else(|| {
+    let stdout = child.stdout().ok_or_else(|| {
         provider_error(
             ProviderErrorKind::Network,
             "command provider stdout pipe is unavailable",
         )
     })?;
-    let stderr = child.inner().stderr.take().ok_or_else(|| {
+    let stderr = child.stderr().ok_or_else(|| {
         provider_error(
             ProviderErrorKind::Network,
             "command provider stderr pipe is unavailable",
@@ -721,7 +718,7 @@ enum FirstPhase {
 }
 
 struct SpawnedAttempt {
-    child: AsyncGroupChild,
+    child: ChildGroup,
     stdin_handle: ChildStdin,
     stdout: ChildStdout,
     stderr: ChildStderr,
@@ -777,6 +774,22 @@ async fn supervise_attempt(
         }
     };
 
+    // A terminal may arrive while stdin is still being written. Both I/O
+    // phases share the same cancellation and group-cleanup path.
+    let first = match first {
+        FirstPhase::Output(Ok(terminal)) if !writer_done => tokio::select! {
+            biased;
+            _ = &mut dropped => FirstPhase::Dropped,
+            _ = context.cancel.cancelled() => FirstPhase::Cancelled,
+            _ = &mut deadline => FirstPhase::TimedOut,
+            _ = stderr_limit.notified() => FirstPhase::StderrLimit,
+            write = &mut writer => match write {
+                Ok(Ok(())) => FirstPhase::Output(Ok(terminal)),
+                Ok(Err(_)) | Err(_) => FirstPhase::InputFailed,
+            },
+        },
+        other => other,
+    };
     let terminal = match first {
         FirstPhase::Dropped => {
             terminate_group(&mut child, limits.cleanup_timeout).await;
@@ -854,69 +867,6 @@ async fn supervise_attempt(
         }
         FirstPhase::Output(Ok(terminal)) => terminal,
     };
-
-    if !writer_done {
-        let input_phase = tokio::select! {
-            biased;
-            _ = &mut dropped => FirstPhase::Dropped,
-            _ = context.cancel.cancelled() => FirstPhase::Cancelled,
-            _ = &mut deadline => FirstPhase::TimedOut,
-            _ = stderr_limit.notified() => FirstPhase::StderrLimit,
-            write = &mut writer => match write {
-                Ok(Ok(())) => FirstPhase::Output(Ok(terminal.clone())),
-                Ok(Err(_)) | Err(_) => FirstPhase::InputFailed,
-            },
-        };
-        if !matches!(input_phase, FirstPhase::Output(Ok(_))) {
-            terminate_group(&mut child, limits.cleanup_timeout).await;
-            finish_drain(&mut stderr_drain, limits.cleanup_timeout).await;
-            match input_phase {
-                FirstPhase::Dropped => {}
-                FirstPhase::Cancelled => {
-                    send_error(
-                        &events,
-                        provider_error(
-                            ProviderErrorKind::Cancelled,
-                            "command provider attempt was cancelled",
-                        ),
-                    )
-                    .await;
-                }
-                FirstPhase::TimedOut => {
-                    send_error(
-                        &events,
-                        provider_error(
-                            ProviderErrorKind::Timeout,
-                            "command provider attempt exceeded its deadline",
-                        ),
-                    )
-                    .await;
-                }
-                FirstPhase::InputFailed => {
-                    send_error(
-                        &events,
-                        provider_error(
-                            ProviderErrorKind::Network,
-                            "command provider stdin write failed",
-                        ),
-                    )
-                    .await;
-                }
-                FirstPhase::StderrLimit => {
-                    send_error(
-                        &events,
-                        provider_error(
-                            ProviderErrorKind::MalformedStream,
-                            "command provider stderr exceeded its configured bound",
-                        ),
-                    )
-                    .await;
-                }
-                FirstPhase::Output(_) => {}
-            }
-            return;
-        }
-    }
 
     let wait_phase = {
         let wait = child.wait();
@@ -1008,11 +958,6 @@ async fn supervise_attempt(
         }
     };
 
-    // `wait` reaps the leader, but a grandchild can outlive it and is not
-    // waitable by this process. Signal the retained group/job identity once
-    // more before publishing the terminal so normal completion cannot orphan
-    // adapter-owned work.
-    terminate_group(&mut child, limits.cleanup_timeout).await;
     // A drain that cannot finish within the cleanup bound (e.g. a leaked
     // descendant still holds stderr) leaves overflow unknown; keep the
     // terminal as before rather than failing a completed attempt.
@@ -1220,11 +1165,8 @@ async fn finish_drain_outcome(
     }
 }
 
-async fn terminate_group(child: &mut AsyncGroupChild, timeout: Duration) {
-    // Signal the group even when the leader has already exited: descendants
-    // may still be alive under the original process-group/job identity.
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(timeout, child.wait()).await;
+async fn terminate_group(child: &mut ChildGroup, timeout: Duration) {
+    let _ = tokio::time::timeout(timeout, child.kill()).await;
 }
 
 async fn send_error(events: &mpsc::Sender<ProviderStreamEvent>, error: ProviderError) {
@@ -1242,22 +1184,10 @@ async fn run_probe(
     process: Arc<CommandProcessConfig>,
     probe: CommandProbe,
 ) -> Result<Vec<u8>, CommandPreflightError> {
-    let mut command = build_command(&process, &probe.args, false);
-    let mut group = command.group();
-    group.kill_on_drop(true);
-    let mut child = group
-        .spawn()
+    let mut child = ChildGroup::spawn(build_command(&process, &probe.args, false))
         .map_err(|_| CommandPreflightError::Unavailable)?;
-    let stdout = child
-        .inner()
-        .stdout
-        .take()
-        .ok_or(CommandPreflightError::Unavailable)?;
-    let stderr = child
-        .inner()
-        .stderr
-        .take()
-        .ok_or(CommandPreflightError::Unavailable)?;
+    let stdout = child.stdout().ok_or(CommandPreflightError::Unavailable)?;
+    let stderr = child.stderr().ok_or(CommandPreflightError::Unavailable)?;
     let stderr_limit = Arc::new(Notify::new());
     let mut stderr_drain = tokio::spawn(drain_stderr(
         stderr,
@@ -1324,7 +1254,6 @@ async fn run_probe(
             return Err(CommandPreflightError::OutputLimit);
         }
     };
-    terminate_group(&mut child, process.limits.cleanup_timeout).await;
     let stderr_outcome = finish_drain_outcome(&mut stderr_drain, process.limits.cleanup_timeout)
         .await
         .unwrap_or(StderrDrainOutcome::WithinLimit);
@@ -1387,8 +1316,7 @@ fn build_command(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     command
 }
 
