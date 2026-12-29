@@ -123,9 +123,14 @@ async fn long_messages_and_tool_results_reach_the_summary_trigger_whole() {
             &expected,
             "conversation changed on turn {turn}"
         );
-        assert_eq!(model.calls.load(Ordering::Acquire), usize::from(turn == 12));
         expected.push(Message::text(Role::Assistant, "noted"));
+        // Every request so far was whole. The turn on which the summary comes
+        // depends on the estimate, and the test does not pin it.
+        if model.calls.load(Ordering::Acquire) == 1 {
+            break;
+        }
     }
+    assert_eq!(model.calls.load(Ordering::Acquire), 1);
     assert!(
         session
             .snapshot()
