@@ -20,6 +20,120 @@ fn summary_coordinator(artifacts: Arc<ScenarioArtifactStore>) -> Arc<SemanticSum
     )
 }
 
+// Report usage from the actual request: scripted growth would trigger a
+// summary even if structural compaction had cut away the conversation.
+#[derive(Debug, Default)]
+struct MeteredProvider(Mutex<Vec<Vec<Message>>>);
+
+#[async_trait]
+impl Provider for MeteredProvider {
+    fn describe(&self) -> Vec<ModelDescriptor> {
+        vec![]
+    }
+
+    fn capabilities(&self, _: &ModelId) -> Option<Capabilities> {
+        Some(Capabilities::basic_streaming())
+    }
+
+    async fn stream(
+        &self,
+        request: ProviderRequest,
+        _: ProviderCallContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        use agent_runtime::context::{CharRatioSizer, RequestSizer};
+        let sizer = CharRatioSizer::default();
+        let input = request
+            .messages
+            .iter()
+            .map(|m| u64::from(sizer.size_message(m)))
+            .sum();
+        self.0.lock().unwrap().push(request.messages);
+        Ok(Box::pin(futures_util::stream::iter([
+            ProviderStreamEvent::TextDelta {
+                text: "noted".into(),
+            },
+            agent_runtime::provider::fake::usage_event(input, 2),
+            ProviderStreamEvent::Finish {
+                reason: FinishReason::Stop,
+            },
+        ])))
+    }
+}
+
+#[tokio::test]
+async fn long_messages_and_tool_results_reach_the_summary_trigger_whole() {
+    use agent_runtime_core::content::{ToolCall, ToolResultBlock};
+
+    let provider = Arc::new(MeteredProvider::default());
+    let model = Arc::new(CountingSummaryModel::default());
+    let summary = SemanticSummaryCoordinator::new(
+        Arc::new(ScenarioArtifactStore::default()),
+        model.clone(),
+        SemanticSummaryPolicy {
+            input_budget_tokens: 17_000,
+            ..SemanticSummaryPolicy::new(RegistryRevision::new("summary-1"))
+        },
+    )
+    .unwrap();
+    let runtime = RuntimeBuilder::new(ModelId::new("fake"))
+        .model_profile(ResolvedModelProfile::explicit(
+            "fake",
+            ModelId::new("fake"),
+            ModelLimits::new(18_024, 17_000, 1_024),
+        ))
+        .provider(provider.clone())
+        .compactor(StructuralCompactor::new(CompactionPolicy::new(
+            RegistryRevision::new("structural-1"),
+            11_000,
+            8_000,
+        )))
+        .semantic_summary(Arc::new(summary))
+        .build()
+        .unwrap();
+    // One earlier result exceeds its character bound, but long user inputs
+    // account for all the growth toward the summary trigger.
+    let call_id = ToolCallId::new("prior-read");
+    let mut expected = vec![
+        Message::user("read the notes"),
+        Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+            id: call_id.clone(),
+            name: "read".into(),
+            arguments: json!({}),
+        })]),
+        Message::tool_result(ToolResultBlock {
+            call_id,
+            name: "read".into(),
+            content: vec![ContentPart::text("notes ".repeat(200))],
+            is_error: false,
+        }),
+        Message::text(Role::Assistant, "read"),
+    ];
+    let session = runtime
+        .start_session(StartSession::new().with_history(expected.clone()))
+        .await
+        .unwrap();
+    for turn in 1..=12 {
+        let input = format!("decision {turn}: {} end {turn}", "x".repeat(5_000));
+        expected.push(Message::user(&input));
+        session.run(UserInput::text(input)).await.unwrap();
+        let requests = provider.0.lock().unwrap();
+        assert_eq!(requests.len(), turn);
+        assert_eq!(
+            requests.last().unwrap(),
+            &expected,
+            "conversation changed on turn {turn}"
+        );
+        assert_eq!(model.calls.load(Ordering::Acquire), usize::from(turn == 12));
+        expected.push(Message::text(Role::Assistant, "noted"));
+    }
+    assert!(
+        session
+            .snapshot()
+            .extension_state
+            .contains_key(SEMANTIC_SUMMARY_COMPONENT_ID)
+    );
+}
+
 fn flat_runtime(
     sessions: Arc<dyn SessionStore>,
     checkpoints: Option<Arc<dyn CheckpointStore>>,

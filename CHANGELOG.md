@@ -7,6 +7,18 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+### Changed
+
+- The planner leaves fitting requests intact, including tool results. On
+  overflow, structural compaction reclaims reasoning, optional context and
+  tool results toward the low watermark. It now shortens messages only if
+  the request still exceeds the hard input budget, keeping both ends and
+  shortening older assistant messages before user messages. Existing sessions
+  can resume and compact again from canonical history.
+- **Breaking:** `CompactionPolicy` struct literals need `user_bound_chars: 4_000`,
+  `assistant_bound_chars: 1_000` and `tool_result_bound_chars: 200` for the
+  new defaults. `CompactionPolicy::new` is unchanged and sets all three.
+
 ## [0.18.0] - 2026-12-29
 
 ### Added

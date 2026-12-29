@@ -67,16 +67,22 @@ fn profile(context_tokens: u32, max_input_tokens: u32) -> ResolvedModelProfile {
 async fn resumed_session_compacts_saved_history_under_a_smaller_context_window() {
     let session_id = SessionId::new("context-window-shrink");
     let sessions = Arc::new(MemorySessionStore::default());
-    let old_detail = "old detail ".repeat(100);
+    let old_detail = "old detail ".repeat(3_000);
     let older_history = vec![
         Message::user(format!("older user: {old_detail}")),
         Message::text(Role::Assistant, format!("older assistant: {old_detail}")),
     ];
 
-    // Save a session that was planned with ample room, as it would be before
-    // the user changes the selected context window.
+    // The previous policy shortened both roles to 200 characters. These
+    // request-only cuts must not replace the originals on resume.
+    let first_provider = Arc::new(FakeProvider::text_reply("first reply"));
     let large_runtime = RuntimeBuilder::new(ModelId::new("fake"))
-        .provider(Arc::new(FakeProvider::text_reply("first reply")))
+        .provider(first_provider.clone())
+        .compactor(StructuralCompactor::new(CompactionPolicy {
+            user_bound_chars: 200,
+            assistant_bound_chars: 200,
+            ..CompactionPolicy::new(RegistryRevision::new("old-compaction"), 8_000, 6_000)
+        }))
         .model_profile(profile(8_192, 8_192))
         .context_policy(ContextPolicy::new(
             RegistryRevision::new("large-window-context"),
@@ -94,6 +100,10 @@ async fn resumed_session_compacts_saved_history_under_a_smaller_context_window()
         .run(UserInput::text("initial request"))
         .await
         .expect("large-window turn completes");
+    let first = &first_provider.requests()[0].messages;
+    for message in &first[..2] {
+        assert_eq!(message.joined_text().len(), 200);
+    }
     large_session
         .persist()
         .await
@@ -111,11 +121,12 @@ async fn resumed_session_compacts_saved_history_under_a_smaller_context_window()
             256,
             0,
         ))
-        .compactor(StructuralCompactor::new(CompactionPolicy::new(
-            RegistryRevision::new("small-window-compaction"),
-            512,
-            128,
-        )))
+        .compactor(StructuralCompactor::new(CompactionPolicy {
+            // This tiny test window cannot hold even one default user excerpt.
+            user_bound_chars: 240,
+            assistant_bound_chars: 160,
+            ..CompactionPolicy::new(RegistryRevision::new("small-window-compaction"), 512, 128)
+        }))
         .session_store(sessions)
         .observer(observer.clone())
         .build()
@@ -146,11 +157,12 @@ async fn resumed_session_compacts_saved_history_under_a_smaller_context_window()
         .filter(|text| text.starts_with("older user:") || text.starts_with("older assistant:"))
         .collect::<Vec<_>>();
     assert_eq!(compacted_older_messages.len(), 2);
+    assert_eq!(compacted_older_messages[0].chars().count(), 240);
+    assert_eq!(compacted_older_messages[1].chars().count(), 160);
     assert!(
         compacted_older_messages
             .iter()
-            .all(|text| text.len() <= 250),
-        "the provider request must contain compacted versions of saved history: {request_messages:?}"
+            .all(|text| text.ends_with("old detail "))
     );
 
     let events = observer.0.lock().expect("event log poisoned");

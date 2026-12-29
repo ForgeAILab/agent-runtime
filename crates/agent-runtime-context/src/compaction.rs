@@ -2,35 +2,27 @@
 //! keeps a plan under budget without ever losing required content or
 //! breaking a tool-call/result pairing.
 //!
-//! [`CompactionPolicy`] carries a high and a low watermark. Compaction
-//! triggers once a fragment set reaches the high watermark and reduces it to
-//! at most the low watermark — deliberately lower than the trigger — so a
-//! turn that only adds a little new content does not retrigger compaction,
-//! and rewrite history again, on the very next request. [`StructuralCompactor`]
-//! applies four strategies in a fixed order, stopping as soon as the target
-//! is met: strip prior-turn reasoning from history messages, evict
-//! expired/optional fragments outright, bound oversized tool results, then
-//! elide reproducible detail from older history. The reasoning strip removes only zero-value
-//! [`ContentPart::Reasoning`] parts from messages before the last user
-//! message and never drops a fragment; every other stage only ever touches
-//! [`Requirement::Optional`] fragments, so required content is preserved by
-//! construction; [`validate_compacted`] is the defense-in-depth check that
-//! rejects a candidate anyway if that invariant, or tool-call/result
-//! pairing, is somehow violated — a structured error instead of a silently
-//! degraded plan.
+//! The planner leaves fitting requests alone. On a recoverable input-budget
+//! overflow, [`StructuralCompactor`] strips prior unsigned reasoning, evicts
+//! optional non-conversation context and bounds tool results toward the low
+//! watermark. Only if the request still exceeds the hard budget does it
+//! shorten messages or drop turns, stopping as soon as the request fits.
+//! The high watermark applies only to direct calls to
+//! [`StructuralCompactor::maybe_compact`].
+//! Required fragments and tool pairings are checked by [`validate_compacted`].
 //!
 //! This deterministic package never fabricates semantic summaries. A
 //! harness-level coordinator may submit an explicit [`FragmentKind::Summary`]
 //! together with [`SummaryProvenance`]; [`validate_compacted`] rejects any
-//! outcome that claims a `Sensitivity::Secret` source. If structural
-//! operations cannot reach the target, the authoritative planner rejects the
-//! still-over-budget candidate.
+//! outcome that claims a `Sensitivity::Secret` source. The planner rejects
+//! any candidate that still exceeds the hard budget.
 //!
 //! The runtime is responsible for folding [`CompactionPolicy::revision`] into
 //! a plan's [`crate::plan::PlanInputs`] under the key `"compaction_policy"`;
 //! [`crate::planner::ContextPlanner`] never populates that seam itself (see
 //! `plan.rs`).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -48,10 +40,6 @@ use crate::fragment::{
 };
 use crate::planner::{Compactor, validate_pairing};
 use crate::sizing::{DEFAULT_CHARS_PER_TOKEN, RequestSizer};
-
-/// The character bound a truncated tool-result or history fragment is cut
-/// down to before compaction moves on to the next stage.
-const DEFAULT_BOUND_CHARS: usize = 200;
 
 /// Maximum characters accepted for opaque lossless-summary identities.
 pub const MAX_LOSSLESS_ID_CHARS: usize = 256;
@@ -758,23 +746,26 @@ impl CompactionOutcome {
     }
 }
 
-/// Host-configured compaction thresholds and identity.
-///
-/// Compaction triggers once a fragment set reaches `high_watermark` input
-/// tokens and reduces it to at most `low_watermark` — see the module
-/// documentation for why the two are deliberately different.
+/// Host-configured compaction thresholds, character bounds and identity.
+/// The low watermark is a soft target, not the hard input budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionPolicy {
     /// This policy's own revision, folded into a plan's
     /// [`crate::plan::PlanInputs`] by the runtime under the key
     /// `"compaction_policy"`.
     pub revision: RegistryRevision,
-    /// Compaction triggers once the fragment set reaches this many input
-    /// tokens.
+    /// Input-token trigger for [`StructuralCompactor::maybe_compact`] only.
+    /// The planner uses the hard input budget instead.
     pub high_watermark: u32,
     /// Compaction targets this many input tokens or fewer. Clamped to never
     /// exceed `high_watermark`.
     pub low_watermark: u32,
+    /// Maximum characters in shortened user text, including the omission marker.
+    pub user_bound_chars: usize,
+    /// Maximum characters in shortened assistant text, including the marker.
+    pub assistant_bound_chars: usize,
+    /// Maximum characters in shortened tool-result text, including the marker.
+    pub tool_result_bound_chars: usize,
 }
 
 impl CompactionPolicy {
@@ -786,6 +777,9 @@ impl CompactionPolicy {
             revision,
             high_watermark,
             low_watermark: low_watermark.min(high_watermark),
+            user_bound_chars: 4_000,
+            assistant_bound_chars: 1_000,
+            tool_result_bound_chars: 200,
         }
     }
 }
@@ -1002,50 +996,21 @@ fn is_unsigned_reasoning(part: &ContentPart) -> bool {
     )
 }
 
-fn can_truncate_fragment(fragment: &ContextFragment, max_chars: usize) -> bool {
-    match &fragment.content {
-        FragmentContent::Text(text) => text.chars().count() > max_chars,
-        FragmentContent::Message(message) => message.content.iter().any(|part| {
-            match part {
-            ContentPart::Text { text } => text.chars().count() > max_chars,
-            ContentPart::ToolResult(block) => block.content.iter().any(|inner| {
-                matches!(inner, ContentPart::Text { text } if text.chars().count() > max_chars)
-            }),
-            _ => false,
-        }
-        }),
-        FragmentContent::Tool(_) => false,
-    }
-}
-
-fn truncate_fragment(fragment: &mut ContextFragment, max_chars: usize) {
-    const MARKER: &str = "... [truncated by compaction]";
-    /// Truncates `text` to at most `max_chars` characters *including* the
-    /// marker. Appending the marker on top of a full `max_chars` prefix would
-    /// leave the text over the bound, so the caller would keep selecting the
-    /// same fragment and never make progress.
-    fn truncate_text(text: &mut String, max_chars: usize) {
-        if text.chars().count() <= max_chars {
-            return;
-        }
-        let marker_chars = MARKER.chars().count();
-        if max_chars <= marker_chars {
-            *text = text.chars().take(max_chars).collect();
-            return;
-        }
-        let kept: String = text.chars().take(max_chars - marker_chars).collect();
-        *text = format!("{kept}{MARKER}");
-    }
+/// Apply one character budget across all text parts, without moving text
+/// across a tool call or modifying the surrounding structured content.
+fn truncate_fragment(fragment: &mut ContextFragment, max_chars: usize) -> bool {
+    const MARKER: &str = "... [truncated by compaction] ...";
+    let mut texts = Vec::new();
     match &mut fragment.content {
-        FragmentContent::Text(text) => truncate_text(text, max_chars),
+        FragmentContent::Text(text) => texts.push(text),
         FragmentContent::Message(message) => {
             for part in &mut message.content {
                 match part {
-                    ContentPart::Text { text } => truncate_text(text, max_chars),
+                    ContentPart::Text { text } => texts.push(text),
                     ContentPart::ToolResult(block) => {
                         for inner in &mut block.content {
                             if let ContentPart::Text { text } = inner {
-                                truncate_text(text, max_chars);
+                                texts.push(text);
                             }
                         }
                     }
@@ -1053,8 +1018,39 @@ fn truncate_fragment(fragment: &mut ContextFragment, max_chars: usize) {
                 }
             }
         }
-        FragmentContent::Tool(_) => {}
+        FragmentContent::Tool(_) => return false,
     }
+    // Reserve the separators used by Message::joined_text as well.
+    let separators = texts.len().saturating_sub(1);
+    let len = texts.iter().map(|text| text.chars().count()).sum::<usize>();
+    let limit = max_chars.saturating_sub(separators);
+    if len <= limit {
+        return false;
+    }
+    let marker = if limit >= MARKER.len() + 2 {
+        MARKER
+    } else if limit > 0 {
+        "…"
+    } else {
+        ""
+    };
+    let keep = limit - marker.chars().count();
+    let head = keep.div_ceil(2);
+    let tail_start = len - keep / 2;
+    let mut offset = 0;
+    let mut omission = marker;
+    for text in texts {
+        let end = offset + text.chars().count();
+        if end > head && offset < tail_start {
+            let from = head.saturating_sub(offset);
+            let to = tail_start - offset;
+            let byte_at = |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+            text.replace_range(byte_at(from)..byte_at(to), omission);
+            omission = "";
+        }
+        offset = end;
+    }
+    true
 }
 
 /// Stage 0: strips unsigned [`ContentPart::Reasoning`] parts from optional
@@ -1070,6 +1066,9 @@ fn stage_strip_prior_reasoning(
     target: u32,
     outcome: &mut CompactionOutcome,
 ) {
+    if total_tokens_with(fragments, size_of) <= target {
+        return;
+    }
     let last_user = fragments.iter().rposition(
         |f| matches!(&f.content, FragmentContent::Message(message) if message.role == Role::User),
     );
@@ -1077,9 +1076,6 @@ fn stage_strip_prior_reasoning(
         .iter()
         .rposition(|f| f.position.lane == ContextLane::Conversation);
     for index in 0..fragments.len() {
-        if total_tokens_with(fragments, size_of) <= target {
-            return;
-        }
         let fragment = &mut fragments[index];
         if fragment.is_required() {
             continue;
@@ -1100,8 +1096,9 @@ fn stage_strip_prior_reasoning(
             .any(|part| !is_unsigned_reasoning(part));
         if has_unsigned && has_other_part {
             message.content.retain(|part| !is_unsigned_reasoning(part));
-            if !outcome.bounded.contains(&fragment.id) {
-                outcome.bounded.push(fragment.id.clone());
+            outcome.bounded.push(fragment.id.clone());
+            if total_tokens_with(fragments, size_of) <= target {
+                return;
             }
         }
     }
@@ -1128,6 +1125,7 @@ fn stage_evict(
             .enumerate()
             .filter(|(_, f)| {
                 f.requirement == Requirement::Optional
+                    && f.position.lane != ContextLane::Conversation
                     && f.conversation_group.is_none()
                     && f.pairing_ids().is_empty()
                     && matches!(
@@ -1143,112 +1141,89 @@ fn stage_evict(
     }
 }
 
-/// Stages 2 and 3: truncates the largest optional fragment of `kind` whose
-/// truncatable text exceeds `max_chars`, largest first, until the target is
-/// met or no candidate remains. A paired fragment is eligible only when every
-/// fragment sharing any of its `pairing_ids()` is also [`Requirement::Optional`].
-/// Used for both "bound oversized tool results" ([`FragmentKind::ToolResult`])
-/// and "elide reproducible detail" ([`FragmentKind::History`]).
-fn truncate_oversized(
+/// Visit each candidate once, in reclaim order, even when the sizer reports
+/// no savings. A required peer protects the whole exchange from bounding.
+fn truncate_oversized<K: Ord + Copy>(
     fragments: &mut [ContextFragment],
     size_of: &dyn Fn(&ContextFragment) -> u32,
     target: u32,
     outcome: &mut CompactionOutcome,
-    max_chars: usize,
-    kind: FragmentKind,
+    rank_and_bound: impl Fn(&ContextFragment) -> Option<(K, usize)>,
 ) {
-    // Any pairing id attached to a Required fragment blocks independent
-    // bounding/elision of every fragment paired with that call id.
-    let required_pairings: BTreeSet<ToolCallId> = fragments
+    if total_tokens_with(fragments, size_of) <= target {
+        return;
+    }
+    let required_pairings: BTreeSet<_> = fragments
         .iter()
         .filter(|f| f.is_required())
         .flat_map(ContextFragment::pairing_ids)
         .collect();
-    // Each fragment is bounded at most once per call. A multi-part message can
-    // still exceed `max_chars` in total after every one of its parts has been
-    // truncated to fit, so "is it still over the bound" is not on its own a
-    // shrinking measure — tracking what has already been bounded is what makes
-    // progress structural rather than content-dependent.
-    let mut bounded: BTreeSet<FragmentId> = BTreeSet::new();
-    loop {
-        if total_tokens_with(fragments, size_of) <= target {
-            return;
-        }
-        let candidate = fragments
-            .iter_mut()
-            .filter(|f| {
-                f.requirement == Requirement::Optional
-                    && f.kind == kind
-                    && f.pairing_ids()
-                        .iter()
-                        .all(|id| !required_pairings.contains(id))
-                    && !(kind == FragmentKind::History && contains_signed_reasoning(f))
-                    && can_truncate_fragment(f, max_chars)
-                    && !bounded.contains(&f.id)
-            })
-            .max_by_key(|f| size_of(f));
-        match candidate {
-            Some(fragment) => {
-                truncate_fragment(fragment, max_chars);
-                bounded.insert(fragment.id.clone());
-                if !outcome.bounded.contains(&fragment.id) {
-                    outcome.bounded.push(fragment.id.clone());
-                }
+    let mut candidates: Vec<_> = fragments
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.is_required())
+        .filter_map(|(i, f)| {
+            let (rank, bound) = rank_and_bound(f)?;
+            f.pairing_ids()
+                .is_disjoint(&required_pairings)
+                .then_some((rank, i, bound))
+        })
+        .collect();
+    candidates.sort_by_key(|&(rank, i, _)| (rank, fragments[i].sort_key()));
+    for (_, i, bound) in candidates {
+        let fragment = &mut fragments[i];
+        if truncate_fragment(fragment, bound) {
+            if !outcome.bounded.contains(&fragment.id) {
+                outcome.bounded.push(fragment.id.clone());
             }
-            None => return,
+            if total_tokens_with(fragments, size_of) <= target {
+                break;
+            }
         }
     }
 }
 
-/// Signed reasoning is opaque provider continuation data: truncating its text
-/// or signature would make replay non-equivalent. A history fragment carrying
-/// one is therefore ineligible for lossy history elision.
-fn contains_signed_reasoning(fragment: &ContextFragment) -> bool {
-    matches!(
-        &fragment.content,
-        FragmentContent::Message(Message { content, .. })
-            if content.iter().any(|part| matches!(
-                part,
-                ContentPart::Reasoning {
-                    signature: Some(_),
-                    ..
-                }
-            ))
-    )
-}
-
-fn stage_bound(
-    fragments: &mut [ContextFragment],
-    size_of: &dyn Fn(&ContextFragment) -> u32,
-    target: u32,
-    outcome: &mut CompactionOutcome,
-    max_chars: usize,
-) {
-    truncate_oversized(
-        fragments,
-        size_of,
-        target,
-        outcome,
-        max_chars,
-        FragmentKind::ToolResult,
-    );
-}
-
-fn stage_elide(
-    fragments: &mut [ContextFragment],
-    size_of: &dyn Fn(&ContextFragment) -> u32,
-    target: u32,
-    outcome: &mut CompactionOutcome,
-    max_chars: usize,
-) {
-    truncate_oversized(
-        fragments,
-        size_of,
-        target,
-        outcome,
-        max_chars,
-        FragmentKind::History,
-    );
+/// Protect the two newest historical turns. Only historical user messages
+/// start turns, not host notes, injected messages or intra-turn exchanges.
+fn recent_messages(fragments: &[ContextFragment]) -> BTreeSet<FragmentId> {
+    let mut history: Vec<_> = fragments
+        .iter()
+        .filter(|f| f.kind == FragmentKind::History && !f.is_required())
+        .collect();
+    history.sort_by_key(|f| f.sort_key());
+    let mut groups = BTreeSet::new();
+    let mut ungrouped = None;
+    let mut turns = 0;
+    for f in history.iter().rev() {
+        if !matches!(
+            &f.content,
+            FragmentContent::Message(Message {
+                role: Role::User,
+                ..
+            })
+        ) {
+            continue;
+        }
+        if let Some(group) = &f.conversation_group {
+            if !groups.insert(group) {
+                continue;
+            }
+        } else {
+            ungrouped = Some(f.sort_key());
+        }
+        turns += 1;
+        if turns == 2 {
+            break;
+        }
+    }
+    history
+        .into_iter()
+        .filter(|f| match &f.conversation_group {
+            Some(group) => groups.contains(group),
+            None => ungrouped.is_some_and(|start| f.sort_key() >= start),
+        })
+        .map(|f| f.id.clone())
+        .collect()
 }
 
 /// Stage 4 (hard-budget rescue only): iteratively evicts the oldest complete
@@ -1256,8 +1231,8 @@ fn stage_elide(
 /// `input_budget`) or no evictable group remains.
 ///
 /// A conversation group is evictable only when:
-/// - every fragment in the group is [`Requirement::Optional`] and never
-///   [`FragmentKind::UserInput`], and
+/// - it is outside the two recent turns, and every fragment in the group
+///   is [`Requirement::Optional`] and never [`FragmentKind::UserInput`], and
 /// - every fragment in `fragments` sharing any `pairing_ids()` with the group
 ///   also belongs to that same group (preserving atomic tool-call/result
 ///   closure).
@@ -1266,6 +1241,7 @@ fn stage_evict_conversation_groups(
     size_of: &dyn Fn(&ContextFragment) -> u32,
     target: u32,
     outcome: &mut CompactionOutcome,
+    recent: &BTreeSet<FragmentId>,
 ) {
     loop {
         if total_tokens_with(fragments.as_slice(), size_of) <= target {
@@ -1290,6 +1266,7 @@ fn stage_evict_conversation_groups(
                     let fragment = &fragments[idx];
                     fragment.requirement == Requirement::Optional
                         && fragment.kind != FragmentKind::UserInput
+                        && !recent.contains(&fragment.id)
                 }) && members.iter().all(|&idx| {
                     fragments[idx].pairing_ids().iter().all(|call_id| {
                         pairing_members
@@ -1333,52 +1310,8 @@ fn stage_evict_conversation_groups(
     }
 }
 
-/// Runs the structural compaction stages (0 through 3), in order, toward
-/// `target`.
-fn run_structural_stages(
-    fragments: &[ContextFragment],
-    size_of: &dyn Fn(&ContextFragment) -> u32,
-    target: u32,
-) -> (Vec<ContextFragment>, CompactionOutcome) {
-    let mut candidate = fragments.to_vec();
-    let mut outcome = CompactionOutcome::default();
-
-    stage_strip_prior_reasoning(&mut candidate, size_of, target, &mut outcome);
-    stage_evict(&mut candidate, size_of, target, &mut outcome);
-    stage_bound(
-        &mut candidate,
-        size_of,
-        target,
-        &mut outcome,
-        DEFAULT_BOUND_CHARS,
-    );
-    stage_elide(
-        &mut candidate,
-        size_of,
-        target,
-        &mut outcome,
-        DEFAULT_BOUND_CHARS,
-    );
-    (candidate, outcome)
-}
-
-/// Runs the structural compaction stages (0 through 3), in order, toward
-/// `target`, then validates the result via [`validate_compacted`].
-fn compact_pipeline(
-    fragments: &[ContextFragment],
-    size_of: &dyn Fn(&ContextFragment) -> u32,
-    target: u32,
-) -> Result<(Vec<ContextFragment>, CompactionOutcome), CompactionError> {
-    let (candidate, outcome) = run_structural_stages(fragments, size_of, target);
-    validate_compacted(fragments, &candidate, &outcome)?;
-    Ok((candidate, outcome))
-}
-
-/// The policy-driven [`Compactor`]: strips prior-turn unsigned reasoning, evicts
-/// expired/optional fragments, bounds oversized tool results, elides
-/// reproducible detail — in that order — stopping as soon as the target is
-/// met or no safe structural operation remains. It never claims to summarize
-/// meaning. See the module documentation for the full contract.
+/// Deterministic structural compaction. See the module documentation for
+/// the distinction between the low watermark and the hard input budget.
 #[derive(Debug, Clone)]
 pub struct StructuralCompactor {
     policy: CompactionPolicy,
@@ -1409,17 +1342,80 @@ impl StructuralCompactor {
         fragments: &[ContextFragment],
         sizer: &dyn RequestSizer,
     ) -> Result<CompactionResult, CompactionError> {
-        let size_of = |fragment: &ContextFragment| sizer.size_fragment(fragment);
-        let current = total_tokens_with(fragments, &size_of);
+        let current = total_input_tokens(fragments, sizer);
         if current < self.policy.high_watermark {
             return Ok(CompactionResult {
                 fragments: fragments.to_vec(),
                 outcome: CompactionOutcome::default(),
             });
         }
-        let (candidate, mut outcome) =
-            compact_pipeline(fragments, &size_of, self.policy.low_watermark)?;
-        outcome.reclaimed_tokens = current.saturating_sub(total_tokens_with(&candidate, &size_of));
+        // No hard budget was supplied: never sacrifice messages to a watermark.
+        self.run_structural_stages(fragments, &|f| sizer.size_fragment(f), current, u32::MAX)
+    }
+
+    fn run_structural_stages(
+        &self,
+        fragments: &[ContextFragment],
+        size_of: &dyn Fn(&ContextFragment) -> u32,
+        current: u32,
+        hard_budget: u32,
+    ) -> Result<CompactionResult, CompactionError> {
+        let mut candidate = fragments.to_vec();
+        let mut outcome = CompactionOutcome::default();
+
+        let target = self.policy.low_watermark.min(hard_budget);
+        stage_strip_prior_reasoning(&mut candidate, size_of, target, &mut outcome);
+        stage_evict(&mut candidate, size_of, target, &mut outcome);
+        truncate_oversized(&mut candidate, size_of, target, &mut outcome, |f| {
+            (f.kind == FragmentKind::ToolResult)
+                .then(|| (Reverse(size_of(f)), self.policy.tool_result_bound_chars))
+        });
+
+        if total_tokens_with(&candidate, size_of) > hard_budget {
+            let recent = &recent_messages(&candidate);
+            let messages = |newest| {
+                move |f: &ContextFragment| {
+                    if f.kind != FragmentKind::History || recent.contains(&f.id) != newest {
+                        return None;
+                    }
+                    match &f.content {
+                        FragmentContent::Message(m) if m.role == Role::Assistant => {
+                            Some((0, self.policy.assistant_bound_chars))
+                        }
+                        FragmentContent::Message(m) if m.role == Role::User => {
+                            Some((1, self.policy.user_bound_chars))
+                        }
+                        _ => None,
+                    }
+                }
+            };
+            truncate_oversized(
+                &mut candidate,
+                size_of,
+                hard_budget,
+                &mut outcome,
+                messages(false),
+            );
+            stage_evict_conversation_groups(
+                &mut candidate,
+                size_of,
+                hard_budget,
+                &mut outcome,
+                recent,
+            );
+            truncate_oversized(
+                &mut candidate,
+                size_of,
+                hard_budget,
+                &mut outcome,
+                messages(true),
+            );
+        }
+        if !outcome.is_noop() {
+            validate_compacted(fragments, &candidate, &outcome)?;
+            outcome.reclaimed_tokens =
+                current.saturating_sub(total_tokens_with(&candidate, size_of));
+        }
         Ok(CompactionResult {
             fragments: candidate,
             outcome,
@@ -1432,21 +1428,13 @@ impl StructuralCompactor {
         budget: &ContextBudget,
         size_of: &dyn Fn(&ContextFragment) -> u32,
     ) -> Result<Option<CompactionResult>, CompactionError> {
-        let target = self.policy.low_watermark.min(budget.input_budget);
-        let (mut candidate, mut outcome) = run_structural_stages(fragments, size_of, target);
-        if total_tokens_with(&candidate, size_of) > budget.input_budget {
-            stage_evict_conversation_groups(
-                &mut candidate,
-                size_of,
-                budget.input_budget,
-                &mut outcome,
-            );
+        let current = total_tokens_with(fragments, size_of);
+        if current <= budget.input_budget {
+            return Ok(None);
         }
-        validate_compacted(fragments, &candidate, &outcome)?;
-        Ok(Some(CompactionResult {
-            fragments: candidate,
-            outcome,
-        }))
+        let result =
+            self.run_structural_stages(fragments, size_of, current, budget.input_budget)?;
+        Ok((!result.outcome.is_noop()).then_some(result))
     }
 }
 
@@ -1457,8 +1445,9 @@ impl StructuralCompactor {
 /// memo, every over-budget request re-runs the structural stages from the
 /// full history, and the set of bounded fragments shifts as history grows,
 /// which rewrites the provider-visible prefix on almost every request.
-/// Replaying the memo first keeps compacted content identical until the
-/// replayed set itself exceeds the budget.
+/// Replay applies each stored replacement verbatim before the budget check.
+/// It is session-local: a restored planner can compact anew
+/// from canonical history, even when the policy revision has changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompactionMemo {
     entries: BTreeMap<FragmentId, MemoEntry>,
@@ -1741,7 +1730,7 @@ mod tests {
 
         let fragments = vec![
             required_system("sys", "be helpful"),
-            history_fragment("turn-0", 0, &text_for_token_count(350)),
+            memory_fragment("mem", &text_for_token_count(350)),
         ];
 
         let once = compactor.maybe_compact(&fragments, &sizer).unwrap();
@@ -2153,42 +2142,161 @@ mod tests {
     }
 
     #[test]
-    fn old_optional_history_is_bounded_but_never_fabricated_into_a_summary() {
+    fn watermark_alone_leaves_long_messages_whole_even_above_the_low_target() {
         let sizer = CharRatioSizer::default();
         let policy = CompactionPolicy::new(RegistryRevision::new("p1"), 200, 80);
         let compactor = StructuralCompactor::new(policy);
-
-        let sys = required_system("sys", "be helpful");
-        let old_a = history_fragment("old-a", 1, &text_for_token_count(100));
-        let old_b = history_fragment("old-b", 1, &text_for_token_count(100));
-        let recent = history_fragment("recent", 5, &text_for_token_count(20));
-
-        let fragments = vec![sys, old_a.clone(), old_b.clone(), recent.clone()];
+        let fragments = vec![
+            message_history_fragment("user", 1, Message::user("u".repeat(10_000))),
+            message_history_fragment(
+                "answer",
+                2,
+                Message::text(Role::Assistant, "a".repeat(5_000)),
+            ),
+            user_input_fragment("now", "continue"),
+        ];
         let result = compactor.maybe_compact(&fragments, &sizer).unwrap();
+        assert!(result.outcome.is_noop());
+        assert_eq!(result.fragments, fragments);
+    }
 
-        assert!(result.outcome.summarized.is_empty());
-        assert!(
-            !result
-                .fragments
-                .iter()
-                .any(|fragment| fragment.kind == FragmentKind::Summary)
+    fn turn(id: &str, priority: i32, user: &str, assistant: &str) -> [ContextFragment; 2] {
+        let group = ConversationGroupId::new(id);
+        [
+            message_history_fragment(&format!("{id}-u"), priority, Message::user(user))
+                .in_conversation_group(group.clone()),
+            message_history_fragment(
+                &format!("{id}-a"),
+                priority + 1,
+                Message::text(Role::Assistant, assistant),
+            )
+            .in_conversation_group(group),
+        ]
+    }
+
+    fn hard_compact(fragments: &[ContextFragment], input_budget: u32) -> CompactionResult {
+        let compactor =
+            StructuralCompactor::new(CompactionPolicy::new(RegistryRevision::new("cp"), 200, 100));
+        let budget = ContextBudget {
+            input_budget,
+            output_reserve: 0,
+            reasoning_reserve: 0,
+            capability_budget: 0,
+        };
+        let sizer = CharRatioSizer::default();
+        let report = BudgetReport::compute(fragments, &sizer, &budget);
+        compactor
+            .compact_with_sizer(fragments, &report, &budget, &sizer)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn hard_budget_bounds_by_role_then_age_and_replays_each_bound() {
+        // Larger and lexically earlier messages are newer. Neither size nor
+        // fragment id determines the order of message cuts.
+        let mut fragments = Vec::from(turn(
+            "z",
+            1,
+            &format!("始{}終", "文".repeat(9_998)),
+            &"a".repeat(2_000),
+        ));
+        fragments.extend(turn("a", 3, &"b".repeat(12_000), &"c".repeat(3_000)));
+        fragments.extend(turn("recent", 5, &"d".repeat(14_000), &"e".repeat(6_000)));
+        fragments.extend(turn("last", 7, "question", "answer"));
+        fragments.push(user_input_fragment("current", "go"));
+        let total = total_input_tokens(&fragments, &CharRatioSizer::default());
+        for (overage, expected) in [
+            (1, vec!["z-a"]),
+            (251, vec!["z-a", "a-a"]),
+            (751, vec!["z-a", "a-a", "z-u"]),
+        ] {
+            let result = hard_compact(&fragments, total - overage);
+            assert_eq!(
+                result.outcome.bounded,
+                expected
+                    .into_iter()
+                    .map(FragmentId::new)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(result.fragments[4..], fragments[4..]);
+        }
+        let result = hard_compact(&fragments, total - 751);
+        let text = |index: usize| match &result.fragments[index].content {
+            FragmentContent::Message(message) => message.joined_text(),
+            _ => panic!("expected message"),
+        };
+        let user = text(0);
+        assert_eq!(user.chars().count(), 4_000);
+        assert!(user.starts_with("始文") && user.ends_with("文終"));
+        assert!(user.contains("[truncated by compaction]"));
+        assert_eq!(text(1).chars().count(), 1_000);
+        let memo = CompactionMemo::record(&fragments, &result.fragments);
+        assert_eq!(memo.replay(&fragments).unwrap().0, result.fragments);
+    }
+
+    #[test]
+    fn whole_old_turns_go_before_the_last_two_are_shortened() {
+        let mut fragments = Vec::from(turn("old", 1, "question", "answer"));
+        fragments.extend(turn("recent", 3, &"x".repeat(6_000), &"y".repeat(2_000)));
+        fragments.extend(turn("last", 5, &"z".repeat(8_000), "answer"));
+        fragments.push(user_input_fragment("current", &"u".repeat(5_000)));
+        for message in [Message::system("child result"), Message::user("host steer")] {
+            fragments.push(
+                ContextFragment::new(
+                    format!("injected-{}", fragments.len()),
+                    FragmentKind::History,
+                    FragmentSource::History,
+                    RegistryRevision::new("host-1"),
+                    FragmentContent::Message(message),
+                )
+                .with_priority(10),
+            );
+        }
+        let recent = total_input_tokens(&fragments[2..], &CharRatioSizer::default());
+        let fits = hard_compact(&fragments, recent);
+        assert_eq!(fits.fragments, fragments[2..]);
+        assert!(fits.outcome.bounded.is_empty());
+        let tight = hard_compact(&fragments, recent - 1);
+        assert_eq!(
+            tight.outcome.evicted,
+            [FragmentId::new("old-u"), FragmentId::new("old-a")]
         );
-        assert!(result.outcome.bounded.contains(&old_a.id));
-        assert!(result.outcome.bounded.contains(&old_b.id));
-        assert!(
-            result
-                .fragments
-                .iter()
-                .any(|fragment| fragment.id == old_a.id)
+        assert_eq!(tight.outcome.bounded, [FragmentId::new("recent-a")]);
+        assert_eq!(tight.fragments[2..], fragments[4..]);
+    }
+
+    #[test]
+    fn an_unfit_multipart_message_is_bounded_once_then_rejected() {
+        let mut message = Message::user(format!("head{}", "x".repeat(3_000)));
+        message
+            .content
+            .push(ContentPart::text(format!("{}tail", "y".repeat(3_000))));
+        let fragments = vec![
+            message_history_fragment("multipart", 1, message),
+            user_input_fragment("now", "continue"),
+        ];
+        let result = hard_compact(&fragments, 300);
+        let FragmentContent::Message(message) = &result.fragments[0].content else {
+            panic!("expected message")
+        };
+        let text = message.joined_text();
+        assert!(text.starts_with("head") && text.ends_with("tail"));
+        assert!(text.chars().count() <= 4_000 && text.contains("[truncated by compaction]"));
+        let profile = test_profile(350, 350, 50);
+        let sizer = CharRatioSizer::default();
+        let compactor =
+            StructuralCompactor::new(CompactionPolicy::new(RegistryRevision::new("cp"), 200, 100));
+        let planner = ContextPlanner::new(
+            &profile,
+            &sizer,
+            ContextPolicy::new(RegistryRevision::new("ctx"), 50, 0),
+        )
+        .with_compactor(&compactor);
+        assert_eq!(
+            planner.plan(fragments).unwrap_err().kind,
+            ContextErrorKind::BudgetExceeded
         );
-        assert!(
-            result
-                .fragments
-                .iter()
-                .any(|fragment| fragment.id == old_b.id)
-        );
-        assert!(result.fragments.iter().any(|f| f.id == recent.id));
-        assert!(validate_compacted(&fragments, &result.fragments, &result.outcome).is_ok());
     }
 
     #[test]
@@ -2311,14 +2419,17 @@ mod tests {
                 }
             )
         }));
-        assert!(contains_signed_reasoning(&fragments[0]));
-
-        let signed_before_elision = fragments[0].clone();
-        stage_elide(&mut fragments, &fallback_token_estimate, 0, &mut outcome, 1);
-        assert_eq!(
-            fragments[0], signed_before_elision,
-            "signed history is never truncated"
-        );
+        let mut with_long_text = message.clone();
+        with_long_text
+            .content
+            .push(ContentPart::text("x".repeat(2_000)));
+        fragments[0].content = FragmentContent::Message(with_long_text);
+        let result = hard_compact(&fragments, 400);
+        let FragmentContent::Message(bounded) = &result.fragments[0].content else {
+            panic!("history remains a message")
+        };
+        assert!(bounded.content.contains(&signed));
+        assert!(bounded.joined_text().chars().count() <= 1_000);
     }
 
     #[test]
@@ -2618,10 +2729,27 @@ mod tests {
             call_fragment,
             result_fragment,
         ];
-        let result = compactor.maybe_compact(&fragments, &sizer).unwrap();
-
-        assert!(result.outcome.bounded.contains(&FragmentId::new("result")));
-        assert!(result.outcome.bounded.contains(&FragmentId::new("call")));
+        // Bounding the result alone gets under the hard budget, but not
+        // down to the low watermark. The assistant text must still survive.
+        let profile = test_profile(500, 500, 50);
+        let context = ContextPolicy::new(RegistryRevision::new("ctx"), 50, 0);
+        let plan = ContextPlanner::new(&profile, &sizer, context)
+            .with_compactor(&compactor)
+            .plan(fragments.clone())
+            .unwrap();
+        assert_eq!(
+            plan.compaction_outcome().bounded,
+            [FragmentId::new("result")]
+        );
+        assert_eq!(
+            FragmentContent::Message(plan.messages()[1].clone()),
+            fragments[1].content
+        );
+        let result = hard_compact(&fragments, 340);
+        assert_eq!(
+            result.outcome.bounded,
+            [FragmentId::new("result"), FragmentId::new("call")]
+        );
 
         let bounded_call = result
             .fragments
@@ -2635,7 +2763,7 @@ mod tests {
         let ContentPart::Text { text } = &call_msg.content[0] else {
             panic!("text part expected");
         };
-        assert!(text.chars().count() <= DEFAULT_BOUND_CHARS);
+        assert_eq!(text.chars().count(), 1_000);
 
         let bounded_result = result
             .fragments
@@ -2651,7 +2779,7 @@ mod tests {
         let ContentPart::Text { text } = &block.content[0] else {
             panic!("tool result text expected");
         };
-        assert!(text.chars().count() <= DEFAULT_BOUND_CHARS);
+        assert_eq!(text.chars().count(), 200);
         assert!(validate_compacted(&fragments, &result.fragments, &result.outcome).is_ok());
     }
 

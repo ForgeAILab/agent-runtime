@@ -1824,6 +1824,69 @@ mod tests {
     }
 
     #[test]
+    fn fitting_history_above_the_watermark_keeps_even_large_tool_results_whole() {
+        let planner = compacting_planner();
+        let mut history = parallel_exchange_history(true, &"x".repeat(3_000));
+        history[0] = Message::user("u".repeat(4_400));
+        let fitting = planner.plan_turn(None, &history, &[]).unwrap().plan;
+        assert!(fitting.input_tokens() > 2_400 && fitting.input_tokens() <= 3_000);
+        assert!(fitting.compaction_outcome().is_noop());
+        assert_eq!(fitting.messages(), history);
+
+        // With a larger question, shortening just one result would fit the
+        // budget, but both are needed to reach the 2,000-token low watermark.
+        history[5] = Message::user("q".repeat(2_000));
+        let overflow = planner.plan_turn(None, &history, &[]).unwrap().plan;
+        assert_eq!(
+            overflow.compaction_outcome().bounded,
+            [FragmentId::new("history:2"), FragmentId::new("history:3")]
+        );
+        assert!(overflow.input_tokens() <= 2_000);
+        assert_eq!(overflow.messages()[..2], history[..2]);
+        assert_eq!(overflow.messages()[4..], history[4..]);
+    }
+
+    #[test]
+    fn overflow_replay_changes_only_the_next_tool_result_when_space_runs_out() {
+        let planner = compacting_planner();
+        let mut history = tool_loop(2);
+        history[0] = Message::user("u".repeat(9_600));
+        history.insert(3, Message::user("check again"));
+        let ContentPart::ToolResult(block) = &mut history[5].content[0] else {
+            unreachable!()
+        };
+        block.content = vec![ContentPart::text("o".repeat(1_200))];
+        let first = planner.plan_turn(None, &history, &[]).unwrap().plan;
+        assert_eq!(
+            first.compaction_outcome().bounded,
+            [FragmentId::new("history:2")]
+        );
+        assert!(first.input_tokens() + first.compaction_outcome().reclaimed_tokens > 3_000);
+        assert!(first.input_tokens() > 2_400 && first.input_tokens() < 3_000);
+        assert_eq!(first.messages()[0], history[0]);
+        planner.commit_provider_plan(&first);
+
+        // The second result is now optional, but the replayed request still fits.
+        history.push(Message::text(Role::Assistant, "done"));
+        history.push(Message::user("next"));
+        let second = planner.plan_turn(None, &history, &[]).unwrap().plan;
+        assert!(second.compaction_outcome().is_noop());
+        assert!(second.messages().starts_with(first.messages()));
+        planner.commit_provider_plan(&second);
+
+        history.push(Message::text(Role::Assistant, "done"));
+        history.push(Message::user("n".repeat(1_000)));
+        let third = planner.plan_turn(None, &history, &[]).unwrap().plan;
+        assert!(third.input_tokens() + third.compaction_outcome().reclaimed_tokens > 3_000);
+        assert_eq!(
+            third.compaction_outcome().bounded,
+            [FragmentId::new("history:5")]
+        );
+        assert_eq!(third.messages()[..5], second.messages()[..5]);
+        assert_ne!(third.messages()[5], second.messages()[5]);
+    }
+
+    #[test]
     fn an_uncommitted_plan_does_not_seed_replay() {
         let planner = compacting_planner();
         let history = tool_loop(10);

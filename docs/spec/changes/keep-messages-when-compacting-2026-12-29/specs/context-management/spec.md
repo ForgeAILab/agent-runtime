@@ -2,11 +2,11 @@
 
 ### Requirement: Messages outlast other content in structural compaction
 
-Structural compaction SHALL NOT shorten or remove user or assistant messages
-while the request fits the hard input budget. From the high watermark on it SHALL
-reclaim, in this order, reasoning from earlier turns, optional content outside
-the conversation, and tool results from earlier turns, and SHALL stop there even
-when the low watermark is not reached.
+Structural compaction SHALL NOT change a request that fits the hard input budget.
+When a request exceeds it, structural compaction SHALL reclaim, in this order,
+reasoning from earlier turns, optional content outside the conversation, and tool
+results from earlier turns, down to the low watermark where they suffice. It SHALL
+NOT shorten or remove a message when that already makes the request fit.
 
 When the request would still exceed the hard input budget, it SHALL shorten
 messages until the request fits: assistant messages first, then user messages,
@@ -14,20 +14,19 @@ each oldest first, leaving the newest two turns alone. If that is not enough it
 SHALL remove the oldest whole turns, and only then shorten messages of the newest
 two turns. The current user input MUST stay whole.
 
-#### Scenario: Long messages between the watermark and the budget
+#### Scenario: The request still fits
 
-- **GIVEN** a conversation of long user messages past the high watermark with no
+- **GIVEN** a conversation past the high watermark with long user messages and
   large tool results
 - **WHEN** a request is planned that fits the hard budget
-- **THEN** every message is sent whole
+- **THEN** every message and every tool result is sent whole
 - **AND** a later commit can reach the semantic summary trigger
 
 #### Scenario: Tool results free the space
 
-- **GIVEN** a conversation past the high watermark with large tool results from
-  earlier turns
-- **WHEN** a request is planned
-- **THEN** those tool results are shortened
+- **GIVEN** a conversation with large tool results from earlier turns
+- **WHEN** a request is planned that exceeds the hard budget
+- **THEN** those tool results are shortened until the low watermark is reached
 - **AND** no message is
 
 #### Scenario: The hard budget is exceeded

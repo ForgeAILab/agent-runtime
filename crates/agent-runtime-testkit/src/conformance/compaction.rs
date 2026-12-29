@@ -188,8 +188,7 @@ pub fn assert_repeated_structural_compaction_is_a_noop(
 
 /// Runs every compaction assertion over a standard fixture set: a required
 /// system instruction, a `Sensitivity::Secret` optional history fragment that
-/// must survive as-is, and enough old optional history to exercise structural
-/// bounding.
+/// must survive as-is, and an oversized tool result alongside long history.
 pub fn assert_compaction_conformance() {
     // `validate_compacted` gate: dropped required content, broken pairing,
     // and secret summarization must each be rejected; a clean candidate must
@@ -205,7 +204,7 @@ pub fn assert_compaction_conformance() {
     let call = conformance_optional_fragment("call", FragmentKind::History, 1, "call the tool")
         .paired_with(ToolCallId::new("conformance-call-1"));
     let result =
-        conformance_optional_fragment("result", FragmentKind::ToolResult, 1, "tool result")
+        conformance_optional_fragment("result", FragmentKind::ToolResult, 1, &"x".repeat(400))
             .paired_with(ToolCallId::new("conformance-call-1"));
     assert_broken_pairing_is_rejected(&[call.clone(), result.clone()], std::slice::from_ref(&call));
 
@@ -226,20 +225,20 @@ pub fn assert_compaction_conformance() {
     };
     assert_secret_summarization_is_rejected(&[secret], &[], &claimed_outcome);
 
-    // `StructuralCompactor`: required content survives, old optional history
-    // is bounded without a fabricated semantic summary, and repeating the
-    // exhausted structural pass is a no-op.
+    // Watermark reclaim bounds the result, not history. Even above the
+    // watermark, repeating the exhausted structural pass must be a no-op.
     let sizer = CharRatioSizer::default();
     let policy = CompactionPolicy::new(RegistryRevision::new("conformance-compaction-1"), 200, 80);
     let compactor = StructuralCompactor::new(policy);
 
-    let old_a = conformance_optional_fragment("old-a", FragmentKind::History, 1, &"x".repeat(400));
-    let old_b = conformance_optional_fragment("old-b", FragmentKind::History, 1, &"x".repeat(400));
+    let old = conformance_optional_fragment("old", FragmentKind::History, 1, &"x".repeat(800));
     let recent = conformance_optional_fragment("recent", FragmentKind::History, 5, "recent turn");
-    let fragments = vec![sys, old_a, old_b, recent];
+    let fragments = vec![sys, old, call, result, recent];
 
     assert_compaction_preserves_required_content(&compactor, &sizer, &fragments);
     let compacted = compactor.maybe_compact(&fragments, &sizer).unwrap();
+    assert_eq!(compacted.outcome.bounded, [FragmentId::new("result")]);
+    assert_eq!(compacted.fragments[1], fragments[1]);
     assert!(
         compacted.outcome.summarized.is_empty(),
         "structural compaction must never claim to summarize meaning"
