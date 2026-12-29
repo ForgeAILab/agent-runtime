@@ -660,6 +660,10 @@ pub struct TurnCommitView {
     pub state: Option<VersionedSessionState>,
     /// Canonical append-only usage ledger after the turn.
     pub usage: Arc<[UsageRecord]>,
+    /// Input tokens of the last request by the planner's own count, which
+    /// decides when a request no longer fits. Absent before the first request
+    /// of a process and at an idle boundary.
+    pub planned_input_tokens: Option<u64>,
     /// Current-process time when this turn began serving.
     pub started_at: Timestamp,
     /// Host clock at this commit boundary.
@@ -678,6 +682,7 @@ impl fmt::Debug for TurnCommitView {
             .field("history_messages", &self.history.len())
             .field("has_state", &self.state.is_some())
             .field("usage_records", &self.usage.len())
+            .field("planned_input_tokens", &self.planned_input_tokens)
             .field("started_at", &self.started_at)
             .field("committed_at", &self.committed_at)
             .finish()

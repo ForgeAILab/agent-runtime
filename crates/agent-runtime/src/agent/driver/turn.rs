@@ -738,6 +738,10 @@ impl TurnMachine {
             .execution
             .active_turn_started_at(&self.turn_id)
             .unwrap_or(committed_at);
+        let planned_input_tokens = self
+            .driver
+            .planner(&self.execution)
+            .last_planned_input_tokens();
         let visible_output = self
             .checkpoint
             .as_ref()
@@ -770,6 +774,7 @@ impl TurnMachine {
                     state: component_state.clone(),
                     usage: usage.clone(),
                     started_at,
+                    planned_input_tokens,
                     committed_at,
                 }),
                 &self.cancel,
@@ -922,6 +927,10 @@ impl TurnMachine {
             .execution
             .active_turn_started_at(&self.turn_id)
             .unwrap_or(committed_at);
+        let planned_input_tokens = self
+            .driver
+            .planner(&self.execution)
+            .last_planned_input_tokens();
         let mut updates = Vec::new();
         let mut hook_usage = Vec::new();
         let mut hook_events = Vec::new();
@@ -945,6 +954,7 @@ impl TurnMachine {
                     state: component_state,
                     usage: usage.clone(),
                     started_at,
+                    planned_input_tokens,
                     committed_at,
                 }),
                 &self.cancel,

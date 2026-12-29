@@ -828,6 +828,7 @@ async fn transferred_claim_fences_old_owner_before_provider_admission() {
         state: snapshot.extension_state.get("harness.lcm").cloned(),
         usage: Arc::from(Vec::new()),
         started_at: snapshot.updated,
+        planned_input_tokens: None,
         committed_at: snapshot.updated,
     };
     let error = host.coordinator().before_provider(&view).await.unwrap_err();

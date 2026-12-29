@@ -379,7 +379,13 @@ impl SemanticSummaryCoordinator {
     /// rather than to "never": silently losing semantic summarization on an
     /// adapter without usage reporting would be a regression disguised as a
     /// policy. Structural compaction still guards the window either way.
-    fn under_context_pressure(&self, usage: &[UsageRecord]) -> bool {
+    ///
+    /// The planner counts by estimate and shortens a request that exceeds the
+    /// budget by that count. When it counts more than the provider did, both
+    /// ends of the measurement are raised in proportion. Otherwise the planner
+    /// drops turns while the provider's lower count still says there is room,
+    /// and no summary ever runs.
+    fn under_context_pressure(&self, usage: &[UsageRecord], planned: Option<u64>) -> bool {
         // The coordinator's own spend is separately attributed. Counting it
         // would let one summary argue for the next.
         let mut attempts = usage
@@ -391,6 +397,9 @@ impl SemanticSummaryCoordinator {
             return true;
         };
         let latest = attempts.next_back().unwrap_or(baseline);
+        let raised = planned.unwrap_or(0).max(latest);
+        let baseline = baseline.saturating_mul(raised) / latest;
+        let latest = raised;
         let headroom = self.policy.input_budget_tokens.saturating_sub(baseline);
         if headroom == 0 {
             // The opening turn already fills the budget. Nothing the
@@ -519,7 +528,7 @@ impl SemanticSummaryCoordinator {
         if user_starts.len() < self.policy.min_turns {
             return Ok(TurnCommitPatch::default());
         }
-        if !force_idle && !self.under_context_pressure(&view.usage) {
+        if !force_idle && !self.under_context_pressure(&view.usage, view.planned_input_tokens) {
             return Ok(TurnCommitPatch::default());
         }
         let retain_index = user_starts.len().saturating_sub(self.policy.retain_turns);
@@ -923,6 +932,7 @@ mod tests {
                 state: None,
                 usage: Arc::from(usage),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
@@ -943,6 +953,21 @@ mod tests {
     async fn one_large_tool_result_triggers_summarization() {
         let coordinator = pressure_coordinator(100_000);
         assert!(summarized(&coordinator, ledger(&[2_000, 2_100, 95_000])).await);
+    }
+
+    #[test]
+    fn the_planners_higher_count_brings_the_summary_forward() {
+        // Measured on a 26K window: the planner stopped fitting requests at
+        // 25,996 by its count, where the provider reported 20,696.
+        let coordinator = pressure_coordinator(26_000);
+        let usage = ledger(&[3_717, 18_909]);
+        assert!(!coordinator.under_context_pressure(&usage, None));
+        assert!(coordinator.under_context_pressure(&usage, Some(23_801)));
+        // A lower estimate never delays it.
+        let full = ledger(&[3_717, 25_000]);
+        assert!(coordinator.under_context_pressure(&full, Some(12_000)));
+        // Early in the session both counts agree that there is room.
+        assert!(!coordinator.under_context_pressure(&ledger(&[3_717, 9_080]), Some(11_595)));
     }
 
     #[tokio::test]
@@ -973,6 +998,7 @@ mod tests {
                 state: None,
                 usage: Arc::from(ledger(&[2_000, 99_000])),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
@@ -1046,6 +1072,7 @@ mod tests {
                 state: None,
                 usage: Arc::from(ledger(&[2_000, 2_100, 2_200])),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
@@ -1133,6 +1160,7 @@ mod tests {
                 state: None,
                 usage: Arc::from([]),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
@@ -1152,6 +1180,7 @@ mod tests {
                 state: Some(state),
                 usage: Arc::from([]),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
@@ -1194,6 +1223,7 @@ mod tests {
                 state: None,
                 usage: Arc::from([]),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
@@ -1251,6 +1281,7 @@ mod tests {
                         state: None,
                         usage: Arc::from([]),
                         started_at: Timestamp::ZERO,
+                        planned_input_tokens: None,
                         committed_at: Timestamp::ZERO,
                     },
                     purpose,
@@ -1466,6 +1497,7 @@ mod tests {
                 state: None,
                 usage: Arc::from([]),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await

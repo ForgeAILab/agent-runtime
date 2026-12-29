@@ -6258,6 +6258,7 @@ mod tests {
             state,
             usage: Arc::from(Vec::<UsageRecord>::new()),
             started_at: Timestamp::ZERO,
+            planned_input_tokens: None,
             committed_at: Timestamp::ZERO,
         }
     }

@@ -31,6 +31,10 @@ summary had run.
 - A shortened message keeps its beginning and end within a bound the policy sets
   for each role, far above 200 characters.
 
+- The summary trigger uses the planner's count of the last request when it is higher
+  than the provider's. In the test the planner called a 26,000-token window full at
+  25,996, where the provider counted 20,696, so the summary still came too late.
+
 ## Not Included
 
 - Summarizing in the middle of a turn.

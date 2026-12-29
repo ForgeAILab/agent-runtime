@@ -845,6 +845,7 @@ mod tests {
             state: Some(state),
             usage: Arc::from(Vec::new()),
             started_at: Timestamp(10),
+            planned_input_tokens: None,
             committed_at: Timestamp(20),
         }
     }
@@ -937,6 +938,7 @@ mod tests {
                 state: Some(persisted),
                 usage: Arc::from(vec![usage]),
                 started_at: Timestamp(10),
+                planned_input_tokens: None,
                 committed_at: Timestamp(20),
             })
             .await
@@ -1053,6 +1055,7 @@ mod tests {
                 state: Some(component.state_patch(&state).unwrap().into_state()),
                 usage: Arc::from(vec![usage.clone()]),
                 started_at: Timestamp(10),
+                planned_input_tokens: None,
                 committed_at: Timestamp(20),
             })
             .await
@@ -1070,6 +1073,7 @@ mod tests {
                 state: Some(persisted),
                 usage: Arc::from(vec![usage]),
                 started_at: Timestamp(10),
+                planned_input_tokens: None,
                 committed_at: Timestamp(20),
             })
             .await

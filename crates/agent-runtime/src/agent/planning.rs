@@ -871,6 +871,14 @@ impl RunPlanner {
     /// Returns a clone of the last provider-committed immutable plan. The
     /// caller receives no mutable access and must still pass all cache
     /// conformance/authority/budget checks when constructing an operation.
+    pub(crate) fn last_planned_input_tokens(&self) -> Option<u64> {
+        self.last_plan
+            .lock()
+            .expect("last plan lock poisoned")
+            .as_ref()
+            .map(|plan| u64::from(plan.input_tokens()))
+    }
+
     pub(crate) fn last_committed_plan(&self) -> Option<ContextPlan> {
         self.last_plan
             .lock()

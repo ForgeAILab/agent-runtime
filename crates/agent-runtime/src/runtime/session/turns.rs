@@ -418,6 +418,7 @@ impl SessionHandle {
             state: None,
             usage,
             started_at: committed_at,
+            planned_input_tokens: None,
             committed_at,
         };
         let results = match self
@@ -482,6 +483,7 @@ impl SessionHandle {
             state: None,
             usage: Arc::from(second_usage.into_boxed_slice()),
             started_at: committed_at,
+            planned_input_tokens: None,
             committed_at,
         };
         let second_results = match self

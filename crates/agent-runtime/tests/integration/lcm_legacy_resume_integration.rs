@@ -1185,6 +1185,7 @@ fn admission_view(
         state,
         usage: Arc::from(Vec::new().into_boxed_slice()),
         started_at: Timestamp::ZERO,
+        planned_input_tokens: None,
         committed_at: Timestamp::ZERO,
     }
 }

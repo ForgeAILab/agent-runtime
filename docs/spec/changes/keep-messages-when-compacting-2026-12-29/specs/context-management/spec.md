@@ -66,3 +66,19 @@ compact anew under the current policy.
 - **WHEN** the next request of the same session is planned and nothing more must
   be reclaimed
 - **THEN** it starts with the same bytes
+
+### Requirement: The summary trigger and the overflow share one count
+
+The semantic summary coordinator SHALL measure context pressure by the planner's
+count of the last request when that is higher than the provider's, raising the
+session's opening cost in the same proportion. A lower planner count MUST NOT delay
+the trigger.
+
+#### Scenario: The planner counts more than the provider
+
+- **GIVEN** an input budget of 26,000 tokens and a trigger share of 85 percent
+- **AND** a last request that the planner counted as 23,801 tokens and the provider
+  as 18,909
+- **WHEN** the turn commits
+- **THEN** a summary is produced
+- **AND** no message has been shortened before it

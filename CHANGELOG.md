@@ -15,6 +15,10 @@ contain breaking changes and are coordinated with consumer proposals.
   the request still exceeds the hard input budget, keeping both ends and
   shortening older assistant messages before user messages. Existing sessions
   can resume and compact again from canonical history.
+- A semantic summary is due by the planner's count of the last request when that
+  is higher than the provider's. Before, the planner could drop turns while the
+  trigger still saw room.
+- **Breaking:** `TurnCommitView` has `planned_input_tokens: Option<u64>`.
 - **Breaking:** `CompactionPolicy` struct literals need `user_bound_chars: 4_000`,
   `assistant_bound_chars: 1_000` and `tool_result_bound_chars: 200` for the
   new defaults. `CompactionPolicy::new` is unchanged and sets all three.

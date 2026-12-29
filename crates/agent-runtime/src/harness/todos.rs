@@ -723,6 +723,7 @@ mod tests {
                 state: Some(mutation.state.unwrap().into_state()),
                 usage: Arc::from([]),
                 started_at: Timestamp::ZERO,
+                planned_input_tokens: None,
                 committed_at: Timestamp::ZERO,
             })
             .await
