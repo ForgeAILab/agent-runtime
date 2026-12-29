@@ -11,8 +11,9 @@ NOT shorten or remove a message when that already makes the request fit.
 When the request would still exceed the hard input budget, it SHALL shorten
 messages until the request fits: assistant messages first, then user messages,
 each oldest first, leaving the newest two turns alone. If that is not enough it
-SHALL remove the oldest whole turns, and only then shorten messages of the newest
-two turns. The current user input MUST stay whole.
+SHALL remove the oldest whole turns, then shorten messages of the newest two turns,
+and at last remove those turns as well, the older one first. A request SHALL fail only
+when its required content alone does not fit. The current user input MUST stay whole.
 
 #### Scenario: The request still fits
 
@@ -38,6 +39,14 @@ two turns. The current user input MUST stay whole.
 - **AND** older user messages before newer ones
 - **AND** the messages of the newest two turns stay whole when older content
   suffices
+
+#### Scenario: The newest turns alone do not fit
+
+- **GIVEN** two earlier turns of many short messages that exceed the budget together
+  with the current input
+- **WHEN** compaction runs
+- **THEN** the older of the two turns is removed
+- **AND** the request is sent
 
 ### Requirement: A shortened message keeps its beginning and end
 

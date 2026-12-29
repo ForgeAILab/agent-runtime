@@ -1231,8 +1231,9 @@ fn recent_messages(fragments: &[ContextFragment]) -> BTreeSet<FragmentId> {
 /// `input_budget`) or no evictable group remains.
 ///
 /// A conversation group is evictable only when:
-/// - it is outside the two recent turns, and every fragment in the group
-///   is [`Requirement::Optional`] and never [`FragmentKind::UserInput`], and
+/// - it holds none of the `protected` fragments, and every fragment in the
+///   group is [`Requirement::Optional`] and never
+///   [`FragmentKind::UserInput`], and
 /// - every fragment in `fragments` sharing any `pairing_ids()` with the group
 ///   also belongs to that same group (preserving atomic tool-call/result
 ///   closure).
@@ -1241,7 +1242,7 @@ fn stage_evict_conversation_groups(
     size_of: &dyn Fn(&ContextFragment) -> u32,
     target: u32,
     outcome: &mut CompactionOutcome,
-    recent: &BTreeSet<FragmentId>,
+    protected: &BTreeSet<FragmentId>,
 ) {
     loop {
         if total_tokens_with(fragments.as_slice(), size_of) <= target {
@@ -1266,7 +1267,7 @@ fn stage_evict_conversation_groups(
                     let fragment = &fragments[idx];
                     fragment.requirement == Requirement::Optional
                         && fragment.kind != FragmentKind::UserInput
-                        && !recent.contains(&fragment.id)
+                        && !protected.contains(&fragment.id)
                 }) && members.iter().all(|&idx| {
                     fragments[idx].pairing_ids().iter().all(|call_id| {
                         pairing_members
@@ -1409,6 +1410,15 @@ impl StructuralCompactor {
                 hard_budget,
                 &mut outcome,
                 messages(true),
+            );
+            // Many short messages can overflow without one long enough to
+            // shorten. Losing an old turn beats a session that cannot go on.
+            stage_evict_conversation_groups(
+                &mut candidate,
+                size_of,
+                hard_budget,
+                &mut outcome,
+                &BTreeSet::new(),
             );
         }
         if !outcome.is_noop() {
@@ -2264,6 +2274,19 @@ mod tests {
         );
         assert_eq!(tight.outcome.bounded, [FragmentId::new("recent-a")]);
         assert_eq!(tight.fragments[2..], fragments[4..]);
+    }
+
+    #[test]
+    fn the_older_of_the_last_two_turns_goes_when_neither_can_be_shortened() {
+        // Every message is under its bound, so shortening frees nothing.
+        let mut fragments = turn("a", 0, &"u".repeat(600), &"x".repeat(800)).to_vec();
+        fragments.extend(turn("b", 2, &"v".repeat(600), &"y".repeat(800)));
+        fragments.push(user_input_fragment("now", &"n".repeat(600)));
+        let whole = total_input_tokens(&fragments, &CharRatioSizer::default());
+        let result = hard_compact(&fragments, whole - 10);
+        let left: Vec<_> = result.fragments.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(left, ["b-u", "b-a", "now"], "{left:?}");
+        assert!(result.outcome.bounded.is_empty());
     }
 
     #[test]
