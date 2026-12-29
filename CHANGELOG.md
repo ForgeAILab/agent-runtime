@@ -7,6 +7,8 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-29
+
 ### Added
 
 - Set `DelegationConfig::deliver_during_turn` to `true` to append ready child
