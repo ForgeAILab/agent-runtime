@@ -1179,7 +1179,9 @@ async fn two_queued_calls_run_in_order_and_a_dropped_queued_call_has_no_trace() 
         assert_eq!(order.len(), expected * 2);
         assert!(
             order
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .all(|pair| pair[0].0 && !pair[1].0 && pair[0].1 == pair[1].1)
         );
         assert_eq!(

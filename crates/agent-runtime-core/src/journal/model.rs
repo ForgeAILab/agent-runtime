@@ -214,8 +214,8 @@ impl JournalCompactObjectId {
         const ALPHABET: &[u8; 85] =
             b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
         let mut encoded = Vec::with_capacity(40);
-        for chunk in id.to_bytes().chunks_exact(4) {
-            let mut value = u32::from_be_bytes(chunk.try_into().expect("four-byte chunk"));
+        for chunk in id.to_bytes().as_chunks::<4>().0 {
+            let mut value = u32::from_be_bytes(*chunk);
             let mut digits = [0u8; 5];
             for digit in digits.iter_mut().rev() {
                 *digit = ALPHABET[(value % 85) as usize];
@@ -237,8 +237,10 @@ impl JournalCompactObjectId {
         for (chunk, output) in self
             .0
             .as_bytes()
-            .chunks_exact(5)
-            .zip(bytes.chunks_exact_mut(4))
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .zip(bytes.as_chunks_mut::<4>().0)
         {
             let mut value = 0u64;
             for byte in chunk {
