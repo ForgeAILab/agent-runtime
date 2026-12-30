@@ -203,7 +203,14 @@ async fn summarized_session(runtime: &Runtime, id: SessionId) -> SessionHandle {
 
 #[tokio::test]
 async fn flat_summary_resumes_and_projects_from_ordinary_or_protected_state() {
-    for (protected_overlay, mixed_writers) in [(false, false), (true, false), (true, true)] {
+    // `mixed_writers`: which copy was saved last when the two name different
+    // writers. The newer one is used; both are valid notes.
+    for (protected_overlay, mixed_writers) in [
+        (false, None),
+        (true, None),
+        (true, Some("checkpoint")),
+        (true, Some("ordinary")),
+    ] {
         let sessions = Arc::new(InMemorySessionStore::new());
         let checkpoints = Arc::new(InMemoryCheckpointStore::new());
         let summary = summary_coordinator(Arc::new(ScenarioArtifactStore::default()));
@@ -215,7 +222,7 @@ async fn flat_summary_resumes_and_projects_from_ordinary_or_protected_state() {
         );
         let id = SessionId::new(format!("flat-resume-{protected_overlay}"));
         let source = summarized_session(&runtime, id.clone()).await;
-        let expected = source
+        let mut expected = source
             .snapshot()
             .extension_state
             .get(SEMANTIC_SUMMARY_COMPONENT_ID)
@@ -225,12 +232,19 @@ async fn flat_summary_resumes_and_projects_from_ordinary_or_protected_state() {
         source.shutdown().await.unwrap();
         if protected_overlay {
             let mut ordinary = sessions.load(&id).await.unwrap().unwrap();
-            if mixed_writers {
+            if let Some(newer) = mixed_writers {
+                let old = RegistryRevision::new("old-descriptor");
+                if newer == "ordinary" {
+                    expected.revision = old.clone();
+                    ordinary.updated = ordinary.updated.plus_millis(1_000);
+                } else {
+                    ordinary.updated = Timestamp(0);
+                }
                 ordinary
                     .extension_state
                     .get_mut(SEMANTIC_SUMMARY_COMPONENT_ID)
                     .unwrap()
-                    .revision = RegistryRevision::new("old-descriptor");
+                    .revision = old;
             } else {
                 ordinary
                     .extension_state
