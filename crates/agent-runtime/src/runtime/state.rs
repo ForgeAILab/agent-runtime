@@ -83,7 +83,7 @@ pub struct SessionExecutionContext {
     /// Persistence mode selected once before this live session was built.
     pub(crate) persistence: Arc<SessionPersistence>,
     pub(crate) live_snapshot: Mutex<super::snapshot::LiveSnapshot>,
-    history_generations: Mutex<super::history::HistoryGenerations>,
+    pub(crate) history_generations: Mutex<super::history::HistoryGenerations>,
     /// Volatile backend observations, deliberately outside all snapshot state.
     #[cfg(feature = "external-agent")]
     pub(crate) backend_tool_observations: Mutex<crate::agent::external::BackendToolObservationLog>,

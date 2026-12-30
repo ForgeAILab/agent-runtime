@@ -966,6 +966,7 @@ impl SummaryModel for CountingSummaryModel {
     ) -> Result<SummaryModelResponse, RuntimeError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         Ok(SummaryModelResponse {
+            attachments: vec![],
             text: "Earlier work established the durable recovery constraints.".into(),
             usage: UsageDelta::new()
                 .with(CounterKind::InputUncached, 11)

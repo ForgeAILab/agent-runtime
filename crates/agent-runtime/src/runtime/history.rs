@@ -5,14 +5,16 @@ use std::sync::Arc;
 use std::sync::{Mutex, Weak};
 
 use agent_runtime_core::content::{ContentPart, Message};
-#[cfg(feature = "lcm")]
 use agent_runtime_core::error::RuntimeError;
+use agent_runtime_registry::Fingerprint;
 #[cfg(feature = "lcm")]
-use agent_runtime_registry::{Fingerprint, FingerprintHasher};
+use agent_runtime_registry::FingerprintHasher;
 
 #[derive(Default)]
 pub(crate) struct HistoryGenerations {
     current: Option<Arc<HistoryGeneration>>,
+    // Never serialized or shared between sessions, even with the same ID.
+    verified_summary: Option<(usize, Fingerprint)>,
     #[cfg(feature = "lcm")]
     cleanup: Option<(
         agent_runtime_core::ids::SessionId,
@@ -47,6 +49,33 @@ impl HistoryGenerations {
         }
     }
 
+    /// Only a successful verification on this exact generation can warm the
+    /// cache. A caller holding a detached or older view must check it afresh.
+    pub(crate) fn verify_summary(
+        &mut self,
+        history: &Arc<[Message]>,
+        prefix: usize,
+        expected: &Fingerprint,
+        check: impl FnOnce() -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        if !self
+            .current
+            .as_ref()
+            .is_some_and(|g| Arc::ptr_eq(&g.history, history))
+        {
+            return check();
+        }
+        if !self
+            .verified_summary
+            .as_ref()
+            .is_some_and(|(n, hash)| *n == prefix && hash == expected)
+        {
+            check()?;
+            self.verified_summary = Some((prefix, expected.clone()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn capture(&mut self, history: &[Message]) -> Arc<HistoryGeneration> {
         #[cfg(feature = "test-support")]
         let _profile =
@@ -57,13 +86,19 @@ impl HistoryGenerations {
         {
             return previous.clone();
         }
-        #[cfg(feature = "lcm")]
-        let hashes = previous
-            .filter(|previous| {
-                history
+        // Share the byte-exact append proof with the incremental LCM hashes.
+        // Without either cache there is no reason to compare a growing prefix.
+        let predecessor = previous.filter(|previous| {
+            (self.verified_summary.is_some() || cfg!(feature = "lcm"))
+                && history
                     .get(..previous.history.len())
                     .is_some_and(|prefix| messages_match(&previous.history, prefix))
-            })
+        });
+        if predecessor.is_none() {
+            self.verified_summary = None;
+        }
+        #[cfg(feature = "lcm")]
+        let hashes = predecessor
             .map(|previous| previous.hashes.clone())
             .unwrap_or_default();
         let generation = Arc::new(HistoryGeneration {

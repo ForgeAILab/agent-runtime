@@ -1799,6 +1799,7 @@ fn record_usage(
     let record = UsageRecord {
         source: UsageSource::ProviderAttempt,
         provenance: Provenance {
+            summary: None,
             request: Some(request),
             attempt: Some(attempt),
             tool_call: None,

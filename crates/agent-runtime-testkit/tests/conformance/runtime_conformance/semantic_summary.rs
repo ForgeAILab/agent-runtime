@@ -10,8 +10,8 @@ fn summary_coordinator(artifacts: Arc<ScenarioArtifactStore>) -> Arc<SemanticSum
             artifacts,
             Arc::new(CountingSummaryModel::default()),
             SemanticSummaryPolicy {
-                min_turns: 2,
-                retain_turns: 1,
+                retain_user_tokens: 12,
+                retain_exchange_tokens: Some(0),
                 input_budget_tokens: 100_000,
                 ..SemanticSummaryPolicy::new(RegistryRevision::new("session-summary-v1"))
             },
@@ -71,6 +71,7 @@ async fn long_messages_and_tool_results_reach_the_summary_trigger_whole() {
         model.clone(),
         SemanticSummaryPolicy {
             input_budget_tokens: 17_000,
+            retain_user_tokens: 4_000,
             ..SemanticSummaryPolicy::new(RegistryRevision::new("summary-1"))
         },
     )
@@ -202,7 +203,7 @@ async fn summarized_session(runtime: &Runtime, id: SessionId) -> SessionHandle {
 
 #[tokio::test]
 async fn flat_summary_resumes_and_projects_from_ordinary_or_protected_state() {
-    for protected_overlay in [false, true] {
+    for (protected_overlay, mixed_writers) in [(false, false), (true, false), (true, true)] {
         let sessions = Arc::new(InMemorySessionStore::new());
         let checkpoints = Arc::new(InMemoryCheckpointStore::new());
         let summary = summary_coordinator(Arc::new(ScenarioArtifactStore::default()));
@@ -224,9 +225,17 @@ async fn flat_summary_resumes_and_projects_from_ordinary_or_protected_state() {
         source.shutdown().await.unwrap();
         if protected_overlay {
             let mut ordinary = sessions.load(&id).await.unwrap().unwrap();
-            ordinary
-                .extension_state
-                .remove(SEMANTIC_SUMMARY_COMPONENT_ID);
+            if mixed_writers {
+                ordinary
+                    .extension_state
+                    .get_mut(SEMANTIC_SUMMARY_COMPONENT_ID)
+                    .unwrap()
+                    .revision = RegistryRevision::new("old-descriptor");
+            } else {
+                ordinary
+                    .extension_state
+                    .remove(SEMANTIC_SUMMARY_COMPONENT_ID);
+            }
             sessions.seed(ordinary);
         }
         let provider = Arc::new(FakeProvider::text_reply("next answer"));
@@ -445,13 +454,12 @@ async fn flat_summary_fork_retains_source_state_and_uses_explicit_successor_seed
             expected
         );
         assert!(!parent.extension_state.contains_key(LCM_COMPONENT_ID));
-        assert!(
+        assert_eq!(
             child
                 .snapshot()
                 .extension_state
-                .get(SEMANTIC_SUMMARY_COMPONENT_ID)
-                .cloned()
-                .is_none()
+                .contains_key(SEMANTIC_SUMMARY_COMPONENT_ID),
+            matches!(seed, ForkSeed::FromIndex(0))
         );
         assert!(
             child

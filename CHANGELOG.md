@@ -7,6 +7,43 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
+### Breaking (0.20.0)
+
+- Flat summaries no longer count turns. Replace `min_turns` and `retain_turns`
+  with `retain_user_tokens` (20,000) and `retain_exchange_tokens` (`None` =
+  the larger of 20,000 and 10% of input). Set smaller values for small models.
+  The running input, steers and last complete exchange stay whole. The default
+  summary usage ceiling is now 1,000,000 tokens to allow long source windows.
+- Return `attachments: vec![]` or labelled `SummaryAttachment` texts in
+  `SummaryModelResponse`. `SummaryModelRequest::messages` is prior notes plus
+  newly omitted history; `omitted` and `kept` give the full canonical split.
+  Attachments are renewed, not recursively summarized. Defaults: 8 texts,
+  40,000 characters including labels, 15% of input for notes and texts together.
+- `HistoryProjection` and `ProtectedSemanticSummary` expose `retained_users`
+  below the absolute `omit_prefix` cut. `source_artifact` on the protected
+  result is optional: canonical history remains authoritative, so a failed
+  supplemental copy does not block a summary. Copies use image placeholders.
+  Full-history forks inherit the projection, not the parent's artifact access.
+- `Provenance::summary` carries the boundary, try number, writer and policy,
+  coverage, before/after token estimates and original storage status on usage
+  records and `RuntimeEvent::Usage`, even for zero-cost and failed flat attempts.
+
+### Added
+
+- Flat summaries run at 85% input pressure after a turn and before the next
+  step, ahead of structural fallback. The latter waits for `SummaryModel::timeout`
+  (default 60 seconds), supports interruption and checkpoints the result. A
+  failed step attempt retries only after the planner counts another 5% of
+  the input budget, with at most three failed attempts per turn. Recorded
+  attempts survive restart. Explicit idle requests can still retry.
+- Saved notes (including 0.19.0) survive writer, descriptor and policy changes.
+  Current limits apply only to new output. The runtime checks the wire format
+  and canonical source and reuses prefix verification only within the same
+  append-only session. Neither checkpoint revision changes.
+- `SessionHandle::try_semantic_compaction(purpose, trigger_tokens)` requests
+  a protected summary between rounds at a lower absolute threshold, for example
+  before handing off to a smaller model. The purpose is public accounting data.
+
 ## [0.19.0] - 2026-12-29
 
 ### Breaking

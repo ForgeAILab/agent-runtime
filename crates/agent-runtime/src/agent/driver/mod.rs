@@ -133,18 +133,31 @@ fn validate_history_projection(
     history: &[Message],
     active_history_start: usize,
     projection: &HistoryProjection,
+    flat: bool,
 ) -> Result<(), RuntimeError> {
     if projection.omit_prefix == 0 {
-        if projection.summaries.is_empty() && projection.provenance.is_empty() {
+        if projection.summaries.is_empty()
+            && projection.provenance.is_empty()
+            && projection.retained_users.is_empty()
+        {
             return Ok(());
         }
         return Err(RuntimeError::conflict(
             "history projection supplied summaries without omitting a prefix",
         ));
     }
-    if projection.omit_prefix > active_history_start
-        || projection.omit_prefix >= history.len()
-        || history[projection.omit_prefix].role != Role::User
+    if projection.omit_prefix >= history.len()
+        || (!flat
+            && (projection.omit_prefix > active_history_start
+                || history[projection.omit_prefix].role != Role::User
+                || !projection.retained_users.is_empty()))
+        || projection
+            .retained_users
+            .iter()
+            .any(|&i| i >= projection.omit_prefix || history[i].role != Role::User)
+        || (active_history_start..projection.omit_prefix).any(|i| {
+            history[i].role == Role::User && projection.retained_users.binary_search(&i).is_err()
+        })
     {
         return Err(RuntimeError::conflict(
             "history projection overlaps the active suffix or splits a turn",
@@ -177,6 +190,7 @@ fn validate_history_projection(
     }
 
     let expected = (0..projection.omit_prefix)
+        .filter(|i| projection.retained_users.binary_search(i).is_err())
         .map(|index| format!("history:{index}"))
         .collect::<std::collections::BTreeSet<_>>();
     let mut covered = std::collections::BTreeSet::new();
@@ -207,7 +221,7 @@ fn validate_history_projection(
                     "lossless summary provenance is incomplete or secret",
                 ));
             }
-        } else if provenance.source_artifact.is_none()
+        } else if !flat && provenance.source_artifact.is_none()
             || provenance
                 .model_purpose
                 .as_deref()
@@ -757,13 +771,17 @@ impl Driver {
         extension_state: &BTreeMap<String, VersionedSessionState>,
         cancel: &Cancellation,
         only_component: Option<&str>,
+        host: Option<(&str, u64)>,
+        execution: &SessionExecutionContext,
     ) -> Result<Vec<(ComponentDescriptor, IdleCompactionResult)>, RuntimeError> {
         let mut patches = Vec::new();
         let (usage_component, usage_purpose, usage_kind) =
             if self.semantic_summary_revision().is_some() {
                 (
                     SEMANTIC_SUMMARY_COMPONENT_ID,
-                    SEMANTIC_SUMMARY_IDLE_COMPACTION_PURPOSE,
+                    host.map_or(SEMANTIC_SUMMARY_IDLE_COMPACTION_PURPOSE, |(purpose, _)| {
+                        purpose
+                    }),
                     "semantic-summary",
                 )
             } else {
@@ -781,7 +799,30 @@ impl Driver {
             let mut hook_view = view.clone();
             hook_view.state = extension_state.get(descriptor.id().as_str()).cloned();
             let patch = crate::agent::driver::turn::await_turn_commit_phase(
-                hook.after_idle_compaction(&hook_view),
+                async {
+                    if let Some(flat) = hook.flat_summary() {
+                        use agent_runtime_core::usage::SummaryReason;
+                        let (reason, trigger) = match host {
+                            Some((_, trigger)) => (SummaryReason::Host, Some(trigger)),
+                            None => (SummaryReason::Idle, None),
+                        };
+                        let patch = flat
+                            .summarize(
+                                &hook_view,
+                                usage_purpose,
+                                reason,
+                                None,
+                                trigger,
+                                self.planner(execution).sizer(),
+                            )
+                            .await?;
+                        Ok(IdleCompactionResult::complete(patch))
+                    } else if host.is_some() {
+                        Ok(IdleCompactionResult::default())
+                    } else {
+                        hook.after_idle_compaction(&hook_view).await
+                    }
+                },
                 cancel,
                 Deadline::never(),
                 self.clock.clone(),
@@ -1266,6 +1307,7 @@ mod external_turn;
 mod fallback;
 mod provider;
 mod recovery;
+mod summary;
 mod tool_output;
 mod tools;
 mod turn;

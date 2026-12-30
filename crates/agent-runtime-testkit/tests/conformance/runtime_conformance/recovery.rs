@@ -1626,9 +1626,11 @@ async fn publishing_terminal_recovery_preserves_coordinator_summary_without_reru
             artifacts,
             summary_model.clone(),
             SemanticSummaryPolicy {
-                min_turns: 2,
-                retain_turns: 1,
-                input_budget_tokens: 100_000,
+                retain_user_tokens: 8,
+                retain_exchange_tokens: Some(0),
+                input_budget_tokens: 100,
+                trigger_percent: 20,
+                max_summary_percent: 50,
                 ..SemanticSummaryPolicy::new(RegistryRevision::new("durable-summary-v1"))
             },
         )

@@ -954,20 +954,40 @@ impl TurnMachine {
                 .expect("session extension state poisoned")
                 .get(descriptor.id().as_str())
                 .cloned();
+            let mut view = TurnCommitView {
+                session: self.emitter.session().clone(),
+                turn: self.turn_id.clone(),
+                finish: finish.clone(),
+                provider_error_kind,
+                visible_output,
+                history: history.clone(),
+                state: component_state,
+                usage: usage.clone(),
+                started_at,
+                planned_input_tokens,
+                committed_at,
+            };
             let patch = await_turn_commit_phase(
-                hook.after_commit(&TurnCommitView {
-                    session: self.emitter.session().clone(),
-                    turn: self.turn_id.clone(),
-                    finish: finish.clone(),
-                    provider_error_kind,
-                    visible_output,
-                    history: history.clone(),
-                    state: component_state,
-                    usage: usage.clone(),
-                    started_at,
-                    planned_input_tokens,
-                    committed_at,
-                }),
+                async {
+                    if let Some(flat) = hook.flat_summary() {
+                        let sizer = self.driver.planner(&self.execution).sizer();
+                        if let Some(answer) = history.last().filter(|m| m.role == Role::Assistant) {
+                            view.planned_input_tokens = planned_input_tokens
+                                .map(|n| n.saturating_add(u64::from(sizer.size_message(answer))));
+                        }
+                        flat.summarize(
+                            &view,
+                            SEMANTIC_SUMMARY_PURPOSE,
+                            agent_runtime_core::usage::SummaryReason::AfterTurn,
+                            None,
+                            None,
+                            sizer,
+                        )
+                        .await
+                    } else {
+                        hook.after_commit(&view).await
+                    }
+                },
                 &self.cancel,
                 deadline,
                 self.driver.clock.clone(),
@@ -1478,6 +1498,7 @@ impl TurnMachine {
             );
             let mut planned_request = match driver
                 .build_request(
+                    self,
                     &history,
                     &emitter,
                     &turn,
@@ -1492,7 +1513,8 @@ impl TurnMachine {
                 )
                 .await
             {
-                Ok(request) => request,
+                Ok(Some(request)) => request,
+                Ok(None) => continue,
                 Err(err) => {
                     if turn_cancel.is_cancelled() {
                         self.complete(

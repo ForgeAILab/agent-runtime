@@ -20,3 +20,6 @@ mod session;
 
 #[path = "runtime_conformance/semantic_summary.rs"]
 mod semantic_summary;
+
+#[path = "runtime_conformance/summary_steps.rs"]
+mod summary_steps;

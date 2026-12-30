@@ -231,7 +231,9 @@ pub(crate) fn decode_legacy_semantic_summary(
         return Err(import_conflict("protected state failed validation"));
     }
 
-    let source_artifact = wire.source_artifact;
+    let source_artifact = wire
+        .source_artifact
+        .ok_or_else(|| import_conflict("missing source artifact"))?;
     if source_artifact.validate().is_err()
         || source_artifact.byte_length == 0
         || source_artifact.provenance.purpose != wire.purpose

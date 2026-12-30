@@ -456,28 +456,46 @@ impl<'a> ContextPlanner<'a> {
         }
     }
 
+    /// Count the next request before any structural fallback, using the same
+    /// ordering, validation and media window as the actual planner.
+    pub fn input_before_compaction(
+        &self,
+        mut fragments: Vec<ContextFragment>,
+    ) -> Result<u32, ContextError> {
+        self.project_for_sizing(&mut fragments)?;
+        Ok(BudgetReport::compute(&fragments, self.sizer, &self.budget).total_input_tokens)
+    }
+
+    fn project_for_sizing(
+        &self,
+        fragments: &mut [ContextFragment],
+    ) -> Result<ImageProjectionReport, ContextError> {
+        validate_unique_fragment_ids(fragments)?;
+        fragments.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        validate_pairing(fragments)?;
+
+        // Compaction may introduce new summary content. Project every
+        // candidate before sizing; already-created placeholders are text and
+        // therefore neither counted again nor assigned a different id.
+        crate::audio_projection::project(
+            fragments,
+            self.profile.input_modalities.contains(&Modality::Audio),
+        );
+        let projected = project_fragments(
+            fragments,
+            self.profile.input_modalities.contains(&Modality::Image),
+            self.policy.image_window,
+        );
+        Ok(projected)
+    }
+
     fn plan_inner(
         &self,
         mut fragments: Vec<ContextFragment>,
         compaction_attempted: bool,
         mut image_projection: ImageProjectionReport,
     ) -> Result<ContextPlan, ContextError> {
-        validate_unique_fragment_ids(&fragments)?;
-        fragments.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-        validate_pairing(&fragments)?;
-
-        // Compaction may introduce new summary content. Project every
-        // candidate before sizing; already-created placeholders are text and
-        // therefore neither counted again nor assigned a different id.
-        crate::audio_projection::project(
-            &mut fragments,
-            self.profile.input_modalities.contains(&Modality::Audio),
-        );
-        let projected = project_fragments(
-            &mut fragments,
-            self.profile.input_modalities.contains(&Modality::Image),
-            self.policy.image_window,
-        );
+        let projected = self.project_for_sizing(&mut fragments)?;
         image_projection.text_only = image_projection
             .text_only
             .saturating_add(projected.text_only);

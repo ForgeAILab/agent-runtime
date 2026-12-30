@@ -118,9 +118,10 @@ impl fmt::Debug for HistoryView {
 /// Validated replacement of a complete old history prefix.
 #[derive(Clone, Default)]
 pub struct HistoryProjection {
-    /// Number of canonical prefix messages replaced. Must end at a user-turn
-    /// boundary no later than `active_history_start`.
+    /// Canonical suffix start, always outside an open tool exchange.
     pub omit_prefix: usize,
+    /// Flat summary user messages retained at their original indices below the cut.
+    pub retained_users: Vec<usize>,
     /// Required summary fragments replacing that prefix.
     pub summaries: Vec<ContextFragment>,
     /// Exact coverage/provenance for those summaries.
@@ -818,6 +819,11 @@ impl fmt::Debug for BeforeProviderPatch {
 pub trait TurnCommitHook: Send + Sync + fmt::Debug {
     /// Stable component metadata.
     fn descriptor(&self) -> ComponentDescriptor;
+
+    /// The opt-in flat coordinator, for planner-sized and host-requested attempts.
+    fn flat_summary(&self) -> Option<&super::SemanticSummaryCoordinator> {
+        None
+    }
 
     /// Runs at the protected admission boundary immediately before the
     /// runtime checkpoints `Planning` and performs provider I/O.  The

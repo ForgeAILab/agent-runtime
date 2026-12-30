@@ -380,6 +380,7 @@ impl Driver {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn build_request(
         &self,
+        machine: &mut TurnMachine,
         history: &Arc<[Message]>,
         emitter: &EventEmitter,
         turn: &Option<TurnId>,
@@ -391,7 +392,7 @@ impl Driver {
         step: u32,
         cancel: &Cancellation,
         deadline: Deadline,
-    ) -> Result<PlannedProviderRequest, RequestBuildError> {
+    ) -> Result<Option<PlannedProviderRequest>, RequestBuildError> {
         crate::journal_profile_scope!("rt.runtime.build_request", {
             let planner = self.planner(execution);
             if self.route_planner.is_some()
@@ -456,6 +457,11 @@ impl Driver {
                     .collect();
             }
 
+            let flat_summary = self
+                .harness
+                .turn_commit()
+                .iter()
+                .find_map(|hook| hook.flat_summary());
             let history_view = history.clone();
             let mut history_offset = 0usize;
             let mut projected_active_start = active_history_start;
@@ -468,14 +474,23 @@ impl Driver {
                     .expect("session extension state poisoned")
                     .get(descriptor.id().as_str())
                     .cloned();
+                let view = HistoryView {
+                    session: emitter.session().clone(),
+                    turn: turn_id.clone(),
+                    history: history_view.clone(),
+                    active_history_start,
+                    state: component_state,
+                };
                 let projection = await_harness_phase(
-                    projector.project(&HistoryView {
-                        session: emitter.session().clone(),
-                        turn: turn_id.clone(),
-                        history: history_view.clone(),
-                        active_history_start,
-                        state: component_state,
-                    }),
+                    async {
+                        if descriptor.id().as_str() == SEMANTIC_SUMMARY_COMPONENT_ID
+                            && let Some(flat) = flat_summary
+                        {
+                            flat.project_history(&view, Some(&execution.history_generations))
+                        } else {
+                            projector.project(&view).await
+                        }
+                    },
                     cancel,
                     deadline,
                     self.clock.clone(),
@@ -483,8 +498,33 @@ impl Driver {
                 )
                 .await
                 .map_err(harness_context_error)?;
-                validate_history_projection(history, active_history_start, &projection)
-                    .map_err(harness_context_error)?;
+                validate_history_projection(
+                    history,
+                    active_history_start,
+                    &projection,
+                    descriptor.id().as_str() == SEMANTIC_SUMMARY_COMPONENT_ID,
+                )
+                .map_err(harness_context_error)?;
+                for i in projection.retained_users {
+                    let message = &history[i];
+                    let kind = if i == active_history_start {
+                        FragmentKind::UserInput
+                    } else {
+                        FragmentKind::History
+                    };
+                    contributed.push(
+                        ContextFragment::new(
+                            format!("history:{i}"),
+                            kind,
+                            FragmentSource::History,
+                            RegistryRevision::from_content(message.joined_text()),
+                            FragmentContent::Message(message.clone()),
+                        )
+                        .with_sensitivity(Sensitivity::Internal)
+                        .with_cache_class(CacheClass::Stable)
+                        .with_position(ContextPosition::new(ContextLane::Conversation, i as u64)),
+                    );
+                }
                 history_offset = projection.omit_prefix;
                 projected_active_start = active_history_start.saturating_sub(history_offset);
                 semantic_provenance = projection.provenance;
@@ -594,6 +634,29 @@ impl Driver {
                         )));
                     }
                     contributed.push(fragment);
+                }
+            }
+            // Only a closed step can cross this boundary. Count the actual
+            // candidate (including newly delivered messages) before trimming.
+            if step > 0
+                && let Some(flat) = flat_summary
+            {
+                let count = planner.summary_input(
+                    self.config.system_prompt.as_deref(),
+                    projected_history,
+                    history_offset,
+                    &schemas,
+                    &contributed,
+                    (projected_active_start < projected_history.len())
+                        .then_some(projected_active_start),
+                )?;
+                if machine
+                    .summarize_step(flat, history, active_history_start, count, step, deadline)
+                    .await
+                    .map_err(harness_context_error)?
+                {
+                    // Rebuild from the checkpoint, just as a cold resume does.
+                    return Ok(None);
                 }
             }
             let plan_request = |schemas: &[_], contributed: &[_]| {
@@ -834,12 +897,12 @@ impl Driver {
                 provider_cache_supported: cache_plan.provider_cache.capability.supports_stable,
             });
             let cache_plan = plan.cache_plan().cloned();
-            Ok(PlannedProviderRequest {
+            Ok(Some(PlannedProviderRequest {
                 plan: plan.clone(),
                 request,
                 cache,
                 cache_plan,
-            })
+            }))
         })
     }
 
@@ -1401,6 +1464,7 @@ impl Driver {
                 let record = UsageRecord {
                     source: UsageSource::ProviderAttempt,
                     provenance: Provenance {
+                        summary: None,
                         request: Some(request_id.clone()),
                         attempt: Some(attempt_id.clone()),
                         tool_call: None,

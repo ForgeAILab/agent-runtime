@@ -185,7 +185,7 @@ impl SessionHandle {
     /// This narrow cold-resume seam is intended for hosts whose ordinary
     /// session store deliberately omits Sensitive extension namespaces and
     /// retains them in a separate protected artifact. It is fail-closed: the
-    /// current summary component revision, source session, canonical history
+    /// known wire schema, source session, canonical history
     /// prefix, and content-derived summary revision must all match, and no
     /// turn or cache operation may be active. Existing Runtime-restored state
     /// always wins and is never overwritten.
@@ -213,8 +213,7 @@ impl SessionHandle {
                 "semantic summary restore requires an idle live session",
             ));
         }
-        let expected_revision = self
-            .inner
+        self.inner
             .shared
             .driver
             .semantic_summary_revision()
@@ -235,38 +234,15 @@ impl SessionHandle {
             }
         }
 
-        if persisted.revision != expected_revision {
-            return Err(RuntimeError::conflict(
-                "semantic summary restore revision does not match the active component",
-            ));
-        }
         let summary = protected_semantic_summary_from_state(&persisted, UsageDelta::new())?;
-        if summary.source_artifact.provenance.session != self.inner.id {
+        if summary.source_session != self.inner.id {
             return Err(RuntimeError::conflict(
                 "semantic summary restore artifact belongs to another session",
             ));
         }
         {
             let state = self.inner.state.lock().expect("session state poisoned");
-            if summary.omit_prefix > state.history().len()
-                || (summary.omit_prefix < state.history().len()
-                    && state.history()[summary.omit_prefix].role != Role::User)
-            {
-                return Err(RuntimeError::conflict(
-                    "semantic summary restore would split or exceed canonical history",
-                ));
-            }
-            let encoded =
-                serde_json::to_vec(&state.history()[..summary.omit_prefix]).map_err(|error| {
-                    RuntimeError::internal(format!(
-                        "failed to verify restored semantic summary source: {error}"
-                    ))
-                })?;
-            if Fingerprint::of(encoded) != summary.source_fingerprint {
-                return Err(RuntimeError::conflict(
-                    "semantic summary restore source no longer matches canonical history",
-                ));
-            }
+            summary.verify_history(state.history())?;
         }
         self.inner
             .execution

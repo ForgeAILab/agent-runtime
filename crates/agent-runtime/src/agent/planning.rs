@@ -1175,6 +1175,35 @@ impl RunPlanner {
         inputs
     }
 
+    pub(crate) fn sizer(&self) -> &dyn RequestSizer {
+        self.sizer.as_ref()
+    }
+
+    pub(crate) fn summary_input(
+        &self,
+        system: Option<&str>,
+        history: &[Message],
+        offset: usize,
+        tools: &[ToolSchema],
+        contributed: &[ContextFragment],
+        active: Option<usize>,
+    ) -> Result<u64, ContextError> {
+        let mut fragments = self.fragments(system, history, offset, tools, contributed, active);
+        if self.notes_in_place() {
+            self.place_sent_notes(&mut fragments, history, offset);
+        }
+        apply_carriers(&mut fragments);
+        let calibration = self.calibration.lock().expect("calibration lock poisoned");
+        let sizer = CalibratedSizer {
+            inner: self.sizer(),
+            scale_ppm: calibration.scale_ppm,
+            observed: &calibration.observed,
+        };
+        ContextPlanner::new(&self.profile, &sizer, self.policy.clone())
+            .input_before_compaction(fragments)
+            .map(u64::from)
+    }
+
     /// Turns the host's inputs into versioned fragments.
     fn fragments(
         &self,

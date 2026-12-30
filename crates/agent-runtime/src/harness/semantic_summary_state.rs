@@ -23,7 +23,13 @@ pub(super) struct SemanticSummaryState {
     pub(super) omit_prefix: usize,
     pub(super) source_fingerprint: Fingerprint,
     #[serde(deserialize_with = "deserialize_artifact_ref")]
-    pub(super) source_artifact: agent_runtime_core::artifact::ArtifactRef,
+    pub(super) source_artifact: Option<ArtifactRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) canonical_session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) retained_users: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) attachments: Vec<super::semantic_summary::SummaryAttachment>,
     pub(super) summary: String,
     pub(super) summary_revision: RegistryRevision,
     pub(super) model_id: String,
@@ -50,11 +56,11 @@ impl fmt::Debug for SemanticSummaryState {
     }
 }
 
-fn deserialize_artifact_ref<'de, D>(deserializer: D) -> Result<ArtifactRef, D::Error>
+fn deserialize_artifact_ref<'de, D>(deserializer: D) -> Result<Option<ArtifactRef>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    ArtifactRefWire::deserialize(deserializer).map(Into::into)
+    Option::<ArtifactRefWire>::deserialize(deserializer).map(|value| value.map(Into::into))
 }
 
 #[derive(Deserialize)]

@@ -136,6 +136,55 @@ pub enum UsageSource {
     Rollup,
 }
 
+/// Boundary that requested a flat semantic summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryReason {
+    /// Terminal turn commit.
+    AfterTurn,
+    /// Before the next provider step.
+    InsideTurn,
+    /// Automatic or manual idle compaction.
+    Idle,
+    /// Explicit host purpose and pressure threshold.
+    Host,
+}
+
+/// Redaction-safe context accounting, distinct from the summary model's spend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryReport {
+    /// Writer identity, not a compatibility constraint on future projections.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_id: String,
+    /// Adapter revision at the attempt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_revision: String,
+    /// Policy revision at the attempt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub policy_revision: String,
+    /// One-based try at this boundary, including any retries in the turn.
+    #[serde(default = "first_attempt")]
+    pub attempt: u8,
+    /// Triggering boundary.
+    pub reason: SummaryReason,
+    /// Turn owning this boundary.
+    pub turn: crate::ids::TurnId,
+    /// Canonical history watermark at the attempt.
+    pub history_len: usize,
+    /// Messages replaced (excluding retained users).
+    pub covered_messages: usize,
+    /// Estimated request tokens before replacement.
+    pub tokens_before: u64,
+    /// Estimated request tokens after replacement, before structural trimming.
+    pub tokens_after: u64,
+    /// Whether an additional protected original could be stored.
+    pub original_stored: bool,
+}
+
+fn first_attempt() -> u8 {
+    1
+}
+
 /// The provenance of a usage record.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
@@ -158,6 +207,9 @@ pub struct Provenance {
     /// Exact opaque cache identity correlated with this provider attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_identity: Option<CacheIdentity>,
+    /// Flat summary boundary, also published on the runtime usage event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Box<SummaryReport>>,
     /// Whether the producing attempt failed (kept so failures stay visible).
     #[serde(default)]
     pub failed: bool,

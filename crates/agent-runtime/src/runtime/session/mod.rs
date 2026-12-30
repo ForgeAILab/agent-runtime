@@ -17,7 +17,7 @@ use agent_runtime_core::checkpoint::{
 };
 use agent_runtime_core::clock::Deadline;
 use agent_runtime_core::content::{
-    InternalTurnInput, Message, Role, ToolCall, ToolResultBlock, UserInput,
+    InternalTurnInput, Message, ToolCall, ToolResultBlock, UserInput,
 };
 use agent_runtime_core::error::RuntimeError;
 #[cfg(feature = "lcm")]
@@ -29,7 +29,6 @@ use agent_runtime_core::interaction::InteractionRequest;
 use agent_runtime_core::steer::{SteerReceipt, SteerRejection, SteerRejectionReason};
 use agent_runtime_core::store::{SessionSnapshot, VersionedSessionState};
 use agent_runtime_core::usage::{Provenance, UsageDelta, UsageLedger, UsageRecord, UsageSource};
-use agent_runtime_registry::Fingerprint;
 use serde_json::Value;
 
 use crate::cache::{

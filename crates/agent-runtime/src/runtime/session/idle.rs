@@ -272,9 +272,21 @@ impl SessionHandle {
         self.run_semantic_compaction(IdleAttempt::Manual).await
     }
 
+    /// Requests flat compaction at an idle boundary, e.g. before a model
+    /// handoff. `trigger_tokens` is an absolute input threshold no higher
+    /// than the automatic one. `purpose` is a public accounting label.
+    pub async fn try_semantic_compaction(
+        &self,
+        purpose: &str,
+        trigger_tokens: u64,
+    ) -> Result<SemanticIdleCompactionAdmission, RuntimeError> {
+        self.run_semantic_compaction(IdleAttempt::Host(purpose, trigger_tokens))
+            .await
+    }
+
     async fn run_semantic_compaction(
         &self,
-        attempt: IdleAttempt,
+        attempt: IdleAttempt<'_>,
     ) -> Result<SemanticIdleCompactionAdmission, RuntimeError> {
         if self
             .inner
@@ -305,7 +317,7 @@ impl SessionHandle {
 
     async fn run_idle_compaction(
         &self,
-        attempt: IdleAttempt,
+        attempt: IdleAttempt<'_>,
     ) -> Result<IdleBoundaryAdmission, RuntimeError> {
         // Claim both admission layers before publishing the idle attempt.  In
         // particular, do not release `admission_gate` and then await
@@ -418,11 +430,22 @@ impl SessionHandle {
             planned_input_tokens: None,
             committed_at,
         };
+        let host = match attempt {
+            IdleAttempt::Host(purpose, trigger) => Some((purpose, trigger)),
+            _ => None,
+        };
         let results = match self
             .inner
             .shared
             .driver
-            .run_idle_compaction_hooks(&view, &extension_state, &self.inner.cancel, None)
+            .run_idle_compaction_hooks(
+                &view,
+                &extension_state,
+                &self.inner.cancel,
+                None,
+                host,
+                &self.inner.execution,
+            )
             .await
         {
             Ok(results) => results,
@@ -484,6 +507,8 @@ impl SessionHandle {
                     &second_extension_state,
                     &self.inner.cancel,
                     Some(LCM_COMPONENT_ID),
+                    None,
+                    &self.inner.execution,
                 )
                 .await
             {
@@ -576,7 +601,8 @@ impl Drop for IdleCompactionGuard {
 
 /// Whether an idle compaction honours the once-per-interval gate.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum IdleAttempt {
+enum IdleAttempt<'a> {
+    Host(&'a str, u64),
     /// Refused once the current idle interval has had an attempt.
     Interval,
     /// Host-requested; may repeat within an interval.

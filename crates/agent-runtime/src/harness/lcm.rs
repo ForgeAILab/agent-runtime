@@ -4697,6 +4697,7 @@ impl LcmCoordinator {
             });
         }
         Ok(HistoryProjection {
+            retained_users: Vec::new(),
             omit_prefix,
             summaries,
             provenance,

@@ -96,6 +96,9 @@ pub(crate) fn merge_terminal_checkpoint_snapshot(
             continue;
         }
         if let Some(ordinary) = canonical.extension_state.get(namespace)
+            // The flat descriptor identifies the writer, not the wire schema.
+            // The selected state still goes through decode and history verification.
+            && !(flat_summary && namespace == SEMANTIC_SUMMARY_COMPONENT_ID)
             && ordinary.revision != exact.revision
         {
             if namespace == LCM_COMPONENT_ID {

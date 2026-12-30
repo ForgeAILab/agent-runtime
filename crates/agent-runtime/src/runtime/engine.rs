@@ -524,6 +524,14 @@ impl Runtime {
                     } else { start };
                     self.start_session(start).await?
                 };
+                if matches!(request.seed, ForkSeed::FromIndex(0))
+                    && let Some(state) = parent.extension_state(SEMANTIC_SUMMARY_COMPONENT_ID)
+                {
+                    let forked = crate::harness::fork_summary(&state, child.id())?;
+                    child.inner().execution.extension_state.lock()
+                        .expect("session extension state poisoned")
+                        .insert(SEMANTIC_SUMMARY_COMPONENT_ID.into(), forked);
+                }
                 if let ForkSeed::Summary(summary) = &request.seed {
                     child
                         .inner()
