@@ -755,7 +755,7 @@ impl Driver {
             );
 
             let compaction = plan.compaction_outcome();
-            if !compaction.is_noop() {
+            if execution.compaction_is_news(compaction) {
                 emitter.emit(
                     turn.clone(),
                     RuntimeEvent::ContextCompacted {

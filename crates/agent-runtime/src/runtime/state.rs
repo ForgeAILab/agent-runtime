@@ -87,6 +87,9 @@ pub struct SessionExecutionContext {
     /// Volatile backend observations, deliberately outside all snapshot state.
     #[cfg(feature = "external-agent")]
     pub(crate) backend_tool_observations: Mutex<crate::agent::external::BackendToolObservationLog>,
+    /// What the last compaction event reported. A summary is projected into
+    /// every later request; it is news only once.
+    pub(crate) reported_compaction: Mutex<Option<String>>,
     /// Cache-aware planner with session-local prior-plan state.
     pub(crate) planner: RunPlanner,
     /// Session-scoped registry view and activation history when live routing
@@ -130,6 +133,33 @@ pub struct SessionExecutionContext {
 }
 
 impl SessionExecutionContext {
+    /// Whether this plan left out or replaced something the last report did not
+    /// name. A projected summary and earlier evictions come back in every plan.
+    pub(crate) fn compaction_is_news(
+        &self,
+        compaction: &agent_runtime_context::CompactionOutcome,
+    ) -> bool {
+        let identity = (!compaction.is_noop()).then(|| {
+            let evicted = compaction.evicted.iter().map(|id| id.as_str());
+            let bounded = compaction.bounded.iter().map(|id| id.as_str());
+            let summaries = compaction.summarized.iter().map(|s| s.summary.as_str());
+            evicted
+                .chain(["bounded"])
+                .chain(bounded)
+                .chain(["summarized"])
+                .chain(summaries)
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let mut reported = self
+            .reported_compaction
+            .lock()
+            .expect("reported compaction poisoned");
+        let news = identity.is_some() && *reported != identity;
+        *reported = identity;
+        news
+    }
+
     /// Creates an independent execution context.
     #[cfg(test)]
     pub(crate) fn new(
@@ -166,6 +196,7 @@ impl SessionExecutionContext {
             persistence,
             #[cfg(feature = "external-agent")]
             backend_tool_observations: Mutex::new(Default::default()),
+            reported_compaction: Mutex::new(None),
             planner,
             live_snapshot: Mutex::new(Default::default()),
             history_generations: Mutex::new(super::history::HistoryGenerations::default()),

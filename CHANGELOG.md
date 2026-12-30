@@ -40,6 +40,8 @@ contain breaking changes and are coordinated with consumer proposals.
   Current limits apply only to new output. The runtime checks the wire format
   and canonical source and reuses prefix verification only within the same
   append-only session. Neither checkpoint revision changes.
+- `ContextCompacted` is emitted when a plan leaves out or replaces something new.
+  It repeated with every request while a summary or an eviction stayed in place.
 - `SessionHandle::try_semantic_compaction(purpose, trigger_tokens)` requests
   a protected summary between rounds at a lower absolute threshold, for example
   before handing off to a smaller model. The purpose is public accounting data.

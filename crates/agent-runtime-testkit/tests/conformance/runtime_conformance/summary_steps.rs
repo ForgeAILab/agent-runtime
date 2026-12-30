@@ -198,7 +198,9 @@ async fn one_user_120_steps_two_cuts_keep_parallel_results_steer_and_prefix() {
     let provider = steps(120);
     let notes = Arc::new(Notes::default());
     let tool = Arc::new(Read::default());
+    let observer = RecordingObserver::shared();
     let runtime = builder(provider.clone(), notes.clone(), 24_000, tool.clone())
+        .observer(observer.clone())
         .build()
         .unwrap();
     let session = runtime.start_session(StartSession::new()).await.unwrap();
@@ -245,6 +247,13 @@ async fn one_user_120_steps_two_cuts_keep_parallel_results_steer_and_prefix() {
         assert_eq!(sent[1..], *call.kept);
     }
     assert!(calls[1].messages[0].joined_text().contains("notes 1"));
+    // The notes are in every later request; each summary is reported once.
+    let compacted = observer
+        .payloads()
+        .into_iter()
+        .filter(|event| matches!(event, RuntimeEvent::ContextCompacted { .. }))
+        .count();
+    assert_eq!(compacted, 2);
     for pair in requests.windows(2) {
         if pair[0].messages[0] == pair[1].messages[0] {
             assert!(pair[1].messages.starts_with(&pair[0].messages));
