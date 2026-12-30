@@ -7,7 +7,9 @@ contain breaking changes and are coordinated with consumer proposals.
 
 ## [Unreleased]
 
-### Breaking (0.20.0)
+## [0.20.0] - 2026-12-29
+
+### Breaking
 
 - Flat summaries no longer count turns. Replace `min_turns` and `retain_turns`
   with `retain_user_tokens` (20,000) and `retain_exchange_tokens` (`None` =
